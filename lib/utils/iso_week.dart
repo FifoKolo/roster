@@ -53,12 +53,15 @@ class IsoWeek {
 
   /// For a week number with no year, pick the year whose week [week] is
   /// closest to [reference]. In December, "Week 1" means next January's week 1,
-  /// not the one eleven months ago.
-  static IsoWeek nearest(int week, DateTime reference) {
+  /// not the one eleven months ago. Week 53 only exists every 5-6 years, so
+  /// the search looks up to 7 years either way. Returns null if there is no
+  /// such week (e.g. week 0 or 54).
+  static IsoWeek? nearest(int week, DateTime reference) {
+    if (week < 1 || week > 53) return null;
     final ref = dateOnly(reference);
     IsoWeek? best;
     int? bestDistance;
-    for (final y in [ref.year - 1, ref.year, ref.year + 1]) {
+    for (var y = ref.year - 7; y <= ref.year + 7; y++) {
       if (!isValid(y, week)) continue;
       final m = mondayOf(y, week);
       final distance = DateTime.utc(m.year, m.month, m.day)
@@ -70,7 +73,7 @@ class IsoWeek {
         bestDistance = distance;
       }
     }
-    return best ?? fromDate(ref);
+    return best;
   }
 
   /// Turns a parsed name into a week: uses the year from the name when there
@@ -80,7 +83,6 @@ class IsoWeek {
       if (!isValid(parsed.year!, parsed.week)) return null;
       return IsoWeek(parsed.year!, parsed.week);
     }
-    if (parsed.week < 1 || parsed.week > 53) return null;
     return nearest(parsed.week, reference);
   }
 

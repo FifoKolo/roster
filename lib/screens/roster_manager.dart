@@ -71,10 +71,12 @@ class _RosterManagerState extends State<RosterManager> {
       DateTime sunday = thisWeek.sunday;
 
       final parsedWeek = IsoWeek.parseRosterName(customName);
+      IsoWeek? targetWeek;
       if (parsedWeek != null) {
         // "Week 1 2027" uses 2027. Plain "Week 1" means the nearest week 1 to
         // today (in December that is next January, not last January).
         final target = IsoWeek.resolve(parsedWeek, now);
+        targetWeek = target;
         if (target != null) {
           monday = target.monday;
           sunday = target.sunday;
@@ -84,16 +86,32 @@ class _RosterManagerState extends State<RosterManager> {
           }
           print('🔍 Calculated dates for $customName: ${monday.toIso8601String().split('T')[0]} to ${sunday.toIso8601String().split('T')[0]}');
         } else {
-          print('⚠️ Invalid week in "$customName" - using current week dates');
+          // e.g. "Week 53 2027" - 2027 only has 52 weeks. Don't create a
+          // roster whose name and dates disagree.
+          final message = parsedWeek.year != null
+              ? 'There is no Week ${parsedWeek.week} in ${parsedWeek.year} - it has ${IsoWeek.weeksInYear(parsedWeek.year!)} weeks.'
+              : 'There is no Week ${parsedWeek.week} - week numbers run from 1 to 53.';
+          print('⚠️ Invalid week in "$customName"');
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(message)),
+            );
+          }
+          return;
         }
       }
 
-      // Never overwrite an existing roster: open it instead.
+      // Never overwrite or duplicate an existing roster: open it instead.
+      // For week rosters this also finds an older "Week 49" that already
+      // covers the same dates as "Week 49 2026".
       final existingNames = await RosterStorage.getRosterNamesOnce();
-      final existing = existingNames.firstWhere(
+      var existing = existingNames.firstWhere(
         (n) => n.toLowerCase() == customName.toLowerCase(),
         orElse: () => '',
       );
+      if (existing.isEmpty && targetWeek != null && Employee.isWeekStyleRosterName(customName)) {
+        existing = await RosterStorage.findRosterForWeek(targetWeek, names: existingNames) ?? '';
+      }
       if (existing.isNotEmpty) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(

@@ -1,3 +1,4 @@
+import '../models/employee_model.dart';
 import '../utils/iso_week.dart';
 import 'roster_storage.dart';
 
@@ -19,9 +20,25 @@ class HolidayRecalculationService {
           .where((name) => RegExp(r'^Week\s+\d+', caseSensitive: false).hasMatch(name))
           .toList();
       
-      // Sort chronologically (year, then week) so "Week 1 2027" comes after
-      // "Week 53 2026" instead of next to last January's "Week 1".
-      weekRosters.sort((a, b) => IsoWeek.sortKey(a).compareTo(IsoWeek.sortKey(b)));
+      // Load every week first, then process them in real date order (from
+      // each roster's stored Monday). Names alone can't be trusted: an older
+      // "Week 52" may be dated after a newer "Week 49 2026".
+      final loadedRosters = <String, List<Employee>>{};
+      for (final name in weekRosters) {
+        loadedRosters[name] = await RosterStorage.loadRoster(name);
+      }
+      DateTime? startOf(String name) {
+        final employees = loadedRosters[name]!;
+        return employees.isNotEmpty ? employees.first.rosterStartDate : null;
+      }
+      weekRosters.sort((a, b) {
+        final aStart = startOf(a);
+        final bStart = startOf(b);
+        if (aStart != null && bStart != null) return aStart.compareTo(bStart);
+        if (aStart != null) return -1; // undated rosters go last
+        if (bStart != null) return 1;
+        return IsoWeek.sortKey(a).compareTo(IsoWeek.sortKey(b));
+      });
       
       if (weekRosters.isEmpty) {
         return {
@@ -42,8 +59,8 @@ class HolidayRecalculationService {
       for (final rosterName in weekRosters) {
         print('\n📊 Processing: $rosterName');
         
-        // Load the roster
-        final employees = await RosterStorage.loadRoster(rosterName);
+        // Roster was loaded above for sorting
+        final employees = loadedRosters[rosterName]!;
         
         if (employees.isEmpty) {
           print('  ⚠️ No employees found, skipping');

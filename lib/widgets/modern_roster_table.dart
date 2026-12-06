@@ -2840,7 +2840,8 @@ class _ModernRosterTableState extends State<ModernRosterTable> {
     if (monday != null) return IsoWeek.fromDate(monday);
     final parsed = IsoWeek.parseRosterName(widget.rosterName);
     return (parsed != null ? IsoWeek.resolve(parsed, TimeService.nowSync()) : null) ??
-        IsoWeek.nearest(weekNumberFromName, TimeService.nowSync());
+        IsoWeek.nearest(weekNumberFromName, TimeService.nowSync()) ??
+        IsoWeek.fromDate(TimeService.nowSync());
   }
 
   // The ISO week a new roster name refers to: "Week 1 2027" uses its year;
