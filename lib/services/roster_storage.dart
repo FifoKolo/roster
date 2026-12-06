@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/employee_document.dart';
 import '../models/employee_model.dart';
+import '../utils/iso_week.dart';
 import 'firestore_service.dart';
 
 /// Represents a roster that has been moved to trash
@@ -199,29 +200,39 @@ class RosterStorage {
     return _sortRosterNames(names);
   }
 
-  /// Sort roster names by week number (Week 1, Week 2, etc.)
+  /// Sort roster names chronologically: "Week 52 2026" before "Week 1 2027".
+  /// Older names without a year ("Week 5") keep sorting by week number, ahead
+  /// of the year-tagged ones.
   static List<String> _sortRosterNames(List<String> names) {
     final sorted = List<String>.from(names);
     sorted.sort((a, b) {
-      // Extract week numbers using regex
-      final aMatch = RegExp(r'Week\s+(\d+)', caseSensitive: false).firstMatch(a);
-      final bMatch = RegExp(r'Week\s+(\d+)', caseSensitive: false).firstMatch(b);
-      
-      // If both have week numbers, sort by number
-      if (aMatch != null && bMatch != null) {
-        final aNum = int.parse(aMatch.group(1)!);
-        final bNum = int.parse(bMatch.group(1)!);
-        return aNum.compareTo(bNum);
-      }
-      
-      // If only one has a week number, put it first
-      if (aMatch != null) return -1;
-      if (bMatch != null) return 1;
-      
-      // Neither has week number, sort alphabetically
+      final aKey = IsoWeek.sortKey(a);
+      final bKey = IsoWeek.sortKey(b);
+      if (aKey != bKey) return aKey.compareTo(bKey);
       return a.compareTo(b);
     });
     return sorted;
+  }
+
+  /// Finds the saved roster for an ISO week, or null if there is none.
+  ///
+  /// Checks the year-tagged name first ("Week 1 2027"). An older name without
+  /// a year ("Week 1") only counts if its stored dates really are that week,
+  /// so last January's "Week 1" is never opened in place of next January's.
+  static Future<String?> findRosterForWeek(IsoWeek target, {List<String>? names}) async {
+    final rosterNames = names ?? await getRosterNamesOnce();
+    final lowerNames = {for (final n in rosterNames) n.toLowerCase(): n};
+
+    final exact = lowerNames[target.rosterName.toLowerCase()];
+    if (exact != null) return exact;
+
+    final legacy = lowerNames['week ${target.week}'];
+    if (legacy != null) {
+      final employees = await loadRoster(legacy);
+      final start = employees.isNotEmpty ? employees.first.rosterStartDate : null;
+      if (start != null && IsoWeek.fromDate(start) == target) return legacy;
+    }
+    return null;
   }
 
   /// Get roster names once with cloud + local fallback. Avoids hanging on a
@@ -740,9 +751,10 @@ class RosterStorage {
         
         final weekNum = int.parse(match.group(1)!);
         
-        // Estimate the date of this week (rough calculation)
-        // Week 1 = Jan 1 area, Week 52 = Dec 25 area
-        final estimatedDate = DateTime(now.year, 1, 1).add(Duration(days: (weekNum - 1) * 7));
+        // Date of this week: use the year in the name ("Week 5 2027") when
+        // there is one, otherwise assume the current year as before.
+        final parsedYear = IsoWeek.parseRosterName(rosterName)?.year;
+        final estimatedDate = IsoWeek.mondayOf(parsedYear ?? now.year, weekNum);
         
         // Check if this week is after the reference date (in same or future year)
         if (estimatedDate.isBefore(referenceDate)) {

@@ -6,6 +6,7 @@ import '../models/employee_model.dart';
 import '../services/roster_storage.dart';
 import '../services/pdf_service.dart';
 import '../services/time_service.dart';
+import '../utils/iso_week.dart';
 import '../services/orientation_service.dart';
 import '../utils/export_integration_helper.dart';
 import '../widgets/modern_roster_table.dart';
@@ -90,64 +91,28 @@ class _RosterPageState extends State<RosterPage> {
 
   List<Employee> _fixWeekDatesIfNeeded(List<Employee> employees) {
     // Check if this is a week-specific roster
-    final weekMatch = RegExp(r'Week\s+(\d+)', caseSensitive: false).firstMatch(widget.rosterName);
-    if (weekMatch == null || employees.isEmpty) {
+    final parsed = IsoWeek.parseRosterName(widget.rosterName);
+    if (parsed == null || employees.isEmpty) {
       return employees;
     }
 
-    var weekNumber = int.tryParse(weekMatch.group(1)!);
-    if (weekNumber == null || weekNumber < 1) {
+    // Work out which week this roster is:
+    // - "Week 1 2027" -> the year in the name decides.
+    // - "Week 1" (older names) -> the stored dates decide; only if there are
+    //   none do we fall back to the week 1 nearest to today.
+    final storedStart = employees.first.rosterStartDate;
+    final target = IsoWeek.resolve(parsed, storedStart ?? TimeService.nowSync());
+    if (target == null) {
       return employees;
     }
-
-    // Calculate what the correct dates should be for this week number
-    // Infer year from stored dates if available, otherwise use current year
-    int year = TimeService.nowSync().year;
-    
-    // Handle weeks > 53 by wrapping to next year
-    // Week 54 = Week 1 of next year, Week 55 = Week 2 of next year, etc.
-    if (weekNumber > 53) {
-      year = year + 1;
-      weekNumber = weekNumber - 52; // Adjust to valid week number for next year
-      if (weekNumber > 53) weekNumber = 1; // Safety
-    }
-    
-    // If employees have stored dates, try to infer the intended year from them
-    if (employees.isNotEmpty && employees.first.rosterStartDate != null) {
-      final storedDate = employees.first.rosterStartDate!;
-      // Check if the stored date's week number matches our expected week
-      final storedWeekDate = DateTime(storedDate.year, 1, 4);
-      final storedWeek1Monday = storedWeekDate.subtract(Duration(days: storedWeekDate.weekday - 1));
-      final storedWeekMonday = storedWeek1Monday.add(Duration(days: (weekNumber - 1) * 7));
-      
-      // If stored date is close to where it should be for this week/year, use stored year
-      if (storedDate.difference(storedWeekMonday).inDays.abs() < 7) {
-        year = storedDate.year;
-      } else if (weekNumber <= 4) {
-        // Early weeks might belong to previous year in ISO calendar
-        // Check if January dates would make sense
-        final jan1 = DateTime(year, 1, 1);
-        if (jan1.weekday > 4) {
-          // If Jan 1 is Thu+ (Thu/Fri/Sat/Sun), week 1 starts in December previous year
-          year = year - 1;
-        }
-      }
-    } else if (weekNumber <= 4) {
-      // No stored dates; check if early weeks should be previous year
-      final jan1 = DateTime(year, 1, 1);
-      if (jan1.weekday > 4) {
-        year = year - 1;
-      }
-    }
-    
-    final jan4 = DateTime(year, 1, 4);
-    final week1Monday = jan4.subtract(Duration(days: jan4.weekday - 1));
-    final correctMonday = week1Monday.add(Duration(days: (weekNumber - 1) * 7));
-    final correctSunday = correctMonday.add(Duration(days: 6));
+    final weekNumber = target.week;
+    final year = target.year;
+    final correctMonday = target.monday;
+    final correctSunday = target.sunday;
 
     // Check if the stored dates are missing or incorrect
     final storedMonday = employees.first.rosterStartDate;
-    if (storedMonday == null || storedMonday.difference(correctMonday).inDays.abs() > 0) {
+    if (storedMonday == null || !IsoWeek.isSameDay(storedMonday, correctMonday)) {
       print('🔧 Fixing incorrect dates for ${widget.rosterName} (Week $weekNumber, Year $year)');
       if (storedMonday != null) {
         print('   Old: ${storedMonday.toIso8601String().split('T')[0]}');
@@ -198,6 +163,10 @@ class _RosterPageState extends State<RosterPage> {
     if (currentWeekNumber == null || currentWeekNumber <= 1) {
       return employees; // No previous week to check
     }
+    final currentStart = employees.first.rosterStartDate;
+    if (currentStart == null) {
+      return employees;
+    }
 
     // Check if any employee has suspiciously low accumulated values
     final hasZeroAccumulated = employees.any((emp) =>
@@ -219,8 +188,13 @@ class _RosterPageState extends State<RosterPage> {
 
     // Try to load previous week to get accumulated values (avoid waiting on streams)
     try {
-      final prevWeekNumber = currentWeekNumber - 1;
-      final prevWeekName = 'Week $prevWeekNumber';
+      // Find last week's roster by its real dates, so "Week 2 2027" never
+      // pulls numbers from last January's "Week 1".
+      final prevWeekName =
+          await RosterStorage.findRosterForWeek(IsoWeek.fromDate(currentStart).previous);
+      if (prevWeekName == null) {
+        return employees;
+      }
       print('🔍 Attempting previous-week restore from $prevWeekName');
       final prevWeekEmployees = await RosterStorage.loadRoster(prevWeekName);
       
