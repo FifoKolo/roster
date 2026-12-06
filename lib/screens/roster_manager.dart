@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/employee_model.dart';
 import 'adaptive_roster_page.dart';
 import '../services/roster_storage.dart';
+import '../utils/iso_week.dart';
 import '../services/holiday_recalculation_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../main.dart' show SignInSignUpPage;
@@ -40,15 +41,12 @@ class _RosterManagerState extends State<RosterManager> {
       
       // Use current week instead of asking user to select
       final now = DateTime.now();
-      final currentMonday = now.subtract(Duration(days: now.weekday - 1));
-      
-      // Calculate week number for default name using ISO week calculation
-      final jan4 = DateTime(now.year, 1, 4);
-      final week1Monday = jan4.subtract(Duration(days: jan4.weekday - 1));
-      final weekNumber = ((currentMonday.difference(week1Monday).inDays) / 7).floor() + 1;
+      final thisWeek = IsoWeek.fromDate(now);
+      final currentMonday = thisWeek.monday;
 
-      // Simple default name without dates (dates are shown in the app UI)
-      final defaultName = 'Week $weekNumber';
+      // Default name always carries the ISO year, e.g. "Week 49 2026", so a
+      // roster for next year's week 1 can't collide with this year's "Week 1".
+      final defaultName = thisWeek.rosterName;
       print('🔍 Default roster name: $defaultName');
       
       String customName;
@@ -69,31 +67,41 @@ class _RosterManagerState extends State<RosterManager> {
       print('✅ Got roster name: $customName');
 
       // Calculate the correct dates based on the roster name if it's a week-specific roster
-      DateTime monday;
-      DateTime sunday;
-      
-      final weekMatch = RegExp(r'Week\s+(\d+)(?:\s+(\d{4}))?', caseSensitive: false).firstMatch(customName);
-      if (weekMatch != null) {
-        final targetWeekNumber = int.tryParse(weekMatch.group(1)!);
-        final explicitYear = weekMatch.group(2) != null ? int.tryParse(weekMatch.group(2)!) : null;
-        if (targetWeekNumber != null && targetWeekNumber >= 1 && targetWeekNumber <= 53) {
-          // Calculate Monday of the specified ISO week number in the specified or current year
-          final year = explicitYear ?? now.year;
-          final jan4 = DateTime(year, 1, 4);
-          final week1Monday = jan4.subtract(Duration(days: jan4.weekday - 1));
-          monday = week1Monday.add(Duration(days: (targetWeekNumber - 1) * 7));
-          sunday = monday.add(Duration(days: 6));
+      DateTime monday = currentMonday;
+      DateTime sunday = thisWeek.sunday;
+
+      final parsedWeek = IsoWeek.parseRosterName(customName);
+      if (parsedWeek != null) {
+        // "Week 1 2027" uses 2027. Plain "Week 1" means the nearest week 1 to
+        // today (in December that is next January, not last January).
+        final target = IsoWeek.resolve(parsedWeek, now);
+        if (target != null) {
+          monday = target.monday;
+          sunday = target.sunday;
+          // Save plain week names with their year so they stay unique.
+          if (Employee.isWeekStyleRosterName(customName)) {
+            customName = target.rosterName;
+          }
           print('🔍 Calculated dates for $customName: ${monday.toIso8601String().split('T')[0]} to ${sunday.toIso8601String().split('T')[0]}');
         } else {
-          // Fallback to current week if week number is invalid
-          monday = currentMonday;
-          sunday = currentMonday.add(const Duration(days: 6));
-          print('⚠️ Using current week dates for $customName');
+          print('⚠️ Invalid week in "$customName" - using current week dates');
         }
-      } else {
-        // For non-week-specific rosters, use current week
-        monday = currentMonday;
-        sunday = currentMonday.add(const Duration(days: 6));
+      }
+
+      // Never overwrite an existing roster: open it instead.
+      final existingNames = await RosterStorage.getRosterNamesOnce();
+      final existing = existingNames.firstWhere(
+        (n) => n.toLowerCase() == customName.toLowerCase(),
+        orElse: () => '',
+      );
+      if (existing.isNotEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('"$existing" already exists - opening it instead.')),
+          );
+          _openRoster(existing);
+        }
+        return;
       }
 
       // Skip the choice dialog and go directly to staff names
@@ -347,7 +355,7 @@ class _RosterManagerState extends State<RosterManager> {
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
-                                'Tip: Use names like "Week 1 2026" or "October Roster" for clarity',
+                                'Tip: Use names like "Week 1 2027" or "October Roster" for clarity',
                                 style: TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w500,

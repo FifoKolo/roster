@@ -8,7 +8,7 @@ import 'package:flutter/material.dart';
 /// - New Year's Day (1 January)
 /// - February Bank Holiday (1st Monday in February, or 1 February if it falls on a Friday)
 /// - St. Patrick's Day (17 March) 
-/// - May Day (1 May)
+/// - May Day (1st Monday in May)
 /// - June Holiday (1st Monday in June)
 /// - August Holiday (1st Monday in August)
 /// - October Holiday (last Monday in October)
@@ -18,9 +18,12 @@ import 'package:flutter/material.dart';
 /// **Easter-Based (Variable):**
 /// - Easter Monday (day after Easter Sunday)
 /// 
-/// **Special Rules:**
-/// - If a bank holiday falls on weekend, it may be moved to Monday
-/// - Some holidays have specific substitution rules
+/// **Weekends:**
+/// Fixed-date holidays are always shown on their real date, even on a
+/// Saturday or Sunday (e.g. St. Stephen's Day, Saturday 26 Dec 2026). Under
+/// the Organisation of Working Time Act the public holiday is that day; there
+/// is no automatic move to Monday. Banks may close on the Monday "in lieu",
+/// but that is not the public holiday for staff working the weekend.
 class IrishBankHolidays {
   
   /// Get all Irish bank holidays for a given year
@@ -82,7 +85,7 @@ class IrishBankHolidays {
     // New Year's Day (1 January)
     holidays.add(BankHoliday(
       name: "New Year's Day",
-      date: _applyWeekendRule(DateTime(year, 1, 1)),
+      date: DateTime(year, 1, 1),
       type: BankHolidayType.fixed,
       description: "Start of the new year",
     ));
@@ -98,7 +101,7 @@ class IrishBankHolidays {
     // St. Patrick's Day (17 March)
     holidays.add(BankHoliday(
       name: "St. Patrick's Day",
-      date: _applyWeekendRule(DateTime(year, 3, 17)),
+      date: DateTime(year, 3, 17),
       type: BankHolidayType.fixed,
       description: "Ireland's national day",
     ));
@@ -138,7 +141,7 @@ class IrishBankHolidays {
     // Christmas Day (25 December)
     holidays.add(BankHoliday(
       name: "Christmas Day",
-      date: _applyWeekendRule(DateTime(year, 12, 25)),
+      date: DateTime(year, 12, 25),
       type: BankHolidayType.fixed,
       description: "Christmas celebration",
     ));
@@ -146,7 +149,7 @@ class IrishBankHolidays {
     // St. Stephen's Day (26 December)
     holidays.add(BankHoliday(
       name: "St. Stephen's Day",
-      date: _applyStStephensRule(DateTime(year, 12, 26)),
+      date: DateTime(year, 12, 26),
       type: BankHolidayType.fixed,
       description: "Day after Christmas",
     ));
@@ -194,17 +197,6 @@ class IrishBankHolidays {
     return DateTime(year, month, day);
   }
   
-  /// Apply weekend substitution rule for fixed holidays
-  static DateTime _applyWeekendRule(DateTime date) {
-    // If holiday falls on weekend, move to Monday
-    if (date.weekday == DateTime.saturday) {
-      return date.add(const Duration(days: 2));
-    } else if (date.weekday == DateTime.sunday) {
-      return date.add(const Duration(days: 1));
-    }
-    return date;
-  }
-
   /// February Bank Holiday rule
   /// First Monday in February, or 1 February if it falls on a Friday
   static DateTime _getFebruaryBankHoliday(int year) {
@@ -213,28 +205,6 @@ class IrishBankHolidays {
       return febFirst;
     }
     return _getFirstMondayOfMonth(year, 2);
-  }
-  
-  /// Special rule for St. Stephen's Day
-  static DateTime _applyStStephensRule(DateTime date) {
-    // Complex rules when Christmas and St. Stephen's fall on weekends
-    final christmas = DateTime(date.year, 12, 25);
-    
-    if (christmas.weekday == DateTime.saturday) {
-      // Christmas moves to Monday, St. Stephen's to Tuesday
-      return DateTime(date.year, 12, 28);
-    } else if (christmas.weekday == DateTime.sunday) {
-      // Christmas moves to Monday, St. Stephen's to Tuesday  
-      return DateTime(date.year, 12, 27);
-    } else if (date.weekday == DateTime.saturday) {
-      // St. Stephen's on Saturday moves to Monday
-      return date.add(const Duration(days: 2));
-    } else if (date.weekday == DateTime.sunday) {
-      // St. Stephen's on Sunday moves to Monday
-      return date.add(const Duration(days: 1));
-    }
-    
-    return date;
   }
   
   /// Get first Monday of a month

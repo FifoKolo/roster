@@ -1,3 +1,4 @@
+import '../utils/iso_week.dart';
 import 'roster_storage.dart';
 
 class HolidayRecalculationService {
@@ -18,15 +19,9 @@ class HolidayRecalculationService {
           .where((name) => RegExp(r'^Week\s+\d+', caseSensitive: false).hasMatch(name))
           .toList();
       
-      // Sort by week number
-      weekRosters.sort((a, b) {
-        final aMatch = RegExp(r'Week\s+(\d+)').firstMatch(a);
-        final bMatch = RegExp(r'Week\s+(\d+)').firstMatch(b);
-        if (aMatch == null || bMatch == null) return 0;
-        final aNum = int.parse(aMatch.group(1)!);
-        final bNum = int.parse(bMatch.group(1)!);
-        return aNum.compareTo(bNum);
-      });
+      // Sort chronologically (year, then week) so "Week 1 2027" comes after
+      // "Week 53 2026" instead of next to last January's "Week 1".
+      weekRosters.sort((a, b) => IsoWeek.sortKey(a).compareTo(IsoWeek.sortKey(b)));
       
       if (weekRosters.isEmpty) {
         return {

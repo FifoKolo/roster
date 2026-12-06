@@ -7,6 +7,7 @@ import '../models/employee_model.dart';
 import '../services/irish_bank_holidays.dart';
 import '../services/roster_storage.dart';
 import '../services/time_service.dart';
+import '../utils/iso_week.dart';
 import '../services/orientation_service.dart';
 import '../screens/roster_page.dart';
 import '../widgets/employee_profile_dialog.dart';
@@ -629,41 +630,21 @@ class _ModernRosterTableState extends State<ModernRosterTable> {
       );
     }
 
-    final prevWeekNumber = currentWeekNumber - 1;
-    final nextWeekNumber = currentWeekNumber + 1;
-
-    // Calculate year for prev/next weeks based on current roster dates
-    int currentYear = TimeService.nowSync().year;
-    final employeeList = _getEmployeeList();
-    if (employeeList.isNotEmpty && employeeList.first.rosterStartDate != null) {
-      currentYear = employeeList.first.rosterStartDate!.year;
-    }
-    
-    // Determine year for previous week
-    int prevYear = currentYear;
-    if (prevWeekNumber < 1) {
-      prevYear = currentYear - 1;
-    } else if (currentWeekNumber <= 10 && prevWeekNumber >= 45) {
-      // Crossing from January back to December
-      prevYear = currentYear - 1;
-    }
-    
-    // Determine year for next week
-    int nextYear = currentYear;
-    if (nextWeekNumber > 53) {
-      nextYear = currentYear + 1;
-    } else if (currentWeekNumber >= 45 && nextWeekNumber <= 10) {
-      // Crossing from December to January
-      nextYear = currentYear + 1;
-    }
-
-    // Build prev/next names - only include year if crossing year boundary or week > 53
-    final String prevWeekName = prevWeekNumber < 1 
-        ? 'Week ${52 + prevWeekNumber}' 
-        : (prevYear != currentYear ? 'Week $prevWeekNumber $prevYear' : 'Week $prevWeekNumber');
-    final String nextWeekName = nextWeekNumber > 53 
-        ? 'Week ${nextWeekNumber - 52}' 
-        : (nextYear != currentYear ? 'Week $nextWeekNumber $nextYear' : 'Week $nextWeekNumber');
+    // Work out prev/next from this roster's real Monday (+/- 7 days), so the
+    // year boundary and 53-week years are handled by the calendar itself:
+    // Week 52 2026 -> Week 53 2026 -> Week 1 2027.
+    final currentIsoWeek = _currentIsoWeek(currentWeekNumber);
+    final prevIsoWeek = currentIsoWeek.previous;
+    final nextIsoWeek = currentIsoWeek.next;
+    final String prevWeekName = prevIsoWeek.rosterName;
+    final String nextWeekName = nextIsoWeek.rosterName;
+    // Button labels only show the year when it changes.
+    final String prevLabel = prevIsoWeek.year == currentIsoWeek.year
+        ? 'Week ${prevIsoWeek.week}'
+        : prevWeekName;
+    final String nextLabel = nextIsoWeek.year == currentIsoWeek.year
+        ? 'Week ${nextIsoWeek.week}'
+        : nextWeekName;
 
     final navRow = Row(
       children: [
@@ -699,26 +680,12 @@ class _ModernRosterTableState extends State<ModernRosterTable> {
         ElevatedButton(
           onPressed: () async {
             print('Previous week button clicked for $prevWeekName');
-            print('Getting roster names from RosterStorage (cloud or local)...');
             try {
-              // Use robust one-shot fetch with timeout + local fallback
-              final rosterNames = await RosterStorage.getRosterNamesOnce();
-              print('Got roster names: ${rosterNames.join(", ")}');
-              
-              // Check for exact match first
-              var exists = rosterNames.contains(prevWeekName);
-              var targetName = prevWeekName;
-              
-              // If not found, try alternative format (with/without year)
-              if (!exists) {
-                final altName = _getAlternativeWeekName(prevWeekName, prevYear);
-                print('Exact match not found, trying alternative: $altName');
-                if (rosterNames.contains(altName)) {
-                  exists = true;
-                  targetName = altName;
-                  print('Found alternative format: $altName');
-                }
-              }
+              // Only open a roster that really is that week; an old "Week N"
+              // from another year no longer matches.
+              final existingName = await RosterStorage.findRosterForWeek(prevIsoWeek);
+              final exists = existingName != null;
+              final targetName = existingName ?? prevWeekName;
               print('Does $targetName exist? $exists');
 
               if (exists) {
@@ -755,7 +722,7 @@ class _ModernRosterTableState extends State<ModernRosterTable> {
               Icon(Icons.add_circle_outline, size: isMobile ? 16 : 14),
               const SizedBox(width: 4),
               Text(
-                '◄ $prevWeekName',
+                '◄ $prevLabel',
                 style: TextStyle(fontSize: isMobile ? 13 : 12),
               ),
             ],
@@ -768,26 +735,12 @@ class _ModernRosterTableState extends State<ModernRosterTable> {
         ElevatedButton(
           onPressed: () async {
             print('Next week button clicked for $nextWeekName');
-            print('Getting roster names from RosterStorage (cloud or local)...');
             try {
-              // Use robust one-shot fetch with timeout + local fallback
-              final rosterNames = await RosterStorage.getRosterNamesOnce();
-              print('Got roster names: ${rosterNames.join(", ")}');
-              
-              // Check for exact match first
-              var exists = rosterNames.contains(nextWeekName);
-              var targetName = nextWeekName;
-              
-              // If not found, try alternative format (with/without year)
-              if (!exists) {
-                final altName = _getAlternativeWeekName(nextWeekName, nextYear);
-                print('Exact match not found, trying alternative: $altName');
-                if (rosterNames.contains(altName)) {
-                  exists = true;
-                  targetName = altName;
-                  print('Found alternative format: $altName');
-                }
-              }
+              // Only open a roster that really is that week; an old "Week N"
+              // from another year no longer matches.
+              final existingName = await RosterStorage.findRosterForWeek(nextIsoWeek);
+              final exists = existingName != null;
+              final targetName = existingName ?? nextWeekName;
               print('Does $targetName exist? $exists');
 
               if (exists) {
@@ -824,7 +777,7 @@ class _ModernRosterTableState extends State<ModernRosterTable> {
               Icon(Icons.add_circle_outline, size: isMobile ? 16 : 14),
               const SizedBox(width: 4),
               Text(
-                '$nextWeekName ►',
+                '$nextLabel ►',
                 style: TextStyle(fontSize: isMobile ? 13 : 12),
               ),
             ],
@@ -2559,47 +2512,19 @@ class _ModernRosterTableState extends State<ModernRosterTable> {
       DateTime mondayDate;
       DateTime sundayDate;
       
-      final weekMatch = RegExp(r'Week\s+(\d+)', caseSensitive: false).firstMatch(newWeekKey);
-      if (weekMatch != null) {
-        final weekNumber = int.tryParse(weekMatch.group(1)!);
-        if (weekNumber != null && weekNumber >= 1 && weekNumber <= 53) {
-          // Infer year based on current roster dates to handle year rollover
-          int year;
-          final employeeList = _getEmployeeList();
-          if (employeeList.isNotEmpty && employeeList.first.rosterStartDate != null) {
-            final existingDate = employeeList.first.rosterStartDate!;
-            year = existingDate.year;
-            // If creating an early week (1-10) while current roster is in late year (Nov-Dec), move to next year
-            if (weekNumber <= 10 && existingDate.month >= 11) {
-              year = existingDate.year + 1;
-              print('🔄 Year rollover detected: assigning $year for week $weekNumber');
-            }
-          } else {
-            year = TimeService.nowSync().year;
-          }
-          
-          // Find January 4th of the year (which is always in week 1)
-          final jan4 = DateTime(year, 1, 4);
-          // Find Monday of week 1 (Monday of the week containing January 4th)
-          final week1Monday = jan4.subtract(Duration(days: jan4.weekday - 1));
-          // Calculate the Monday of the target week
-          mondayDate = week1Monday.add(Duration(days: (weekNumber - 1) * 7));
-          sundayDate = mondayDate.add(Duration(days: 6));
-          
-          print('🔍 Calculated dates for fresh $newWeekKey: ${mondayDate.toIso8601String().split('T')[0]} to ${sundayDate.toIso8601String().split('T')[0]}');
-        } else {
-          // Fallback to current week if parsing fails
-          final now = TimeService.nowSync();
-          mondayDate = now.subtract(Duration(days: now.weekday - 1));
-          sundayDate = mondayDate.add(Duration(days: 6));
-          print('⚠️ Using fallback dates for fresh $newWeekKey');
-        }
+      // "Week 1 2027" uses the year in its name; a plain "Week 1" means the
+      // week 1 nearest to the roster being viewed.
+      final targetWeek = _isoWeekForName(newWeekKey);
+      if (targetWeek != null) {
+        mondayDate = targetWeek.monday;
+        sundayDate = targetWeek.sunday;
+        print('🔍 Calculated dates for fresh $newWeekKey: ${mondayDate.toIso8601String().split('T')[0]} to ${sundayDate.toIso8601String().split('T')[0]}');
       } else {
-        // Fallback to current week if no week number found
-        final now = TimeService.nowSync();
-        mondayDate = now.subtract(Duration(days: now.weekday - 1));
-        sundayDate = mondayDate.add(Duration(days: 6));
-        print('⚠️ Using fallback dates for fresh $newWeekKey (no week number)');
+        // Fallback to current week if no valid week number found
+        final thisWeek = IsoWeek.fromDate(TimeService.nowSync());
+        mondayDate = thisWeek.monday;
+        sundayDate = thisWeek.sunday;
+        print('⚠️ Using fallback dates for fresh $newWeekKey (no valid week number)');
       }
 
       // Create new employees with only names (no shifts)
@@ -2708,35 +2633,13 @@ class _ModernRosterTableState extends State<ModernRosterTable> {
       DateTime? mondayDate;
       DateTime? sundayDate;
       
-      final weekMatch = RegExp(r'Week\s+(\d+)', caseSensitive: false).firstMatch(newWeekKey);
-      if (weekMatch != null) {
-        final weekNumber = int.tryParse(weekMatch.group(1)!);
-        if (weekNumber != null && weekNumber >= 1 && weekNumber <= 53) {
-          // Infer year based on current roster dates to handle year rollover
-          int year;
-          final employeeList = _getEmployeeList();
-          if (employeeList.isNotEmpty && employeeList.first.rosterStartDate != null) {
-            final existingDate = employeeList.first.rosterStartDate!;
-            year = existingDate.year;
-            // If creating an early week (1-10) while current roster is in late year (Nov-Dec), move to next year
-            if (weekNumber <= 10 && existingDate.month >= 11) {
-              year = existingDate.year + 1;
-              print('🔄 Year rollover detected: assigning $year for week $weekNumber');
-            }
-          } else {
-            year = TimeService.nowSync().year;
-          }
-          
-          // Find January 4th of the year (which is always in week 1)
-          final jan4 = DateTime(year, 1, 4);
-          // Find Monday of week 1 (Monday of the week containing January 4th)
-          final week1Monday = jan4.subtract(Duration(days: jan4.weekday - 1));
-          // Calculate the Monday of the target week
-          mondayDate = week1Monday.add(Duration(days: (weekNumber - 1) * 7));
-          sundayDate = mondayDate.add(Duration(days: 6));
-          
-          print('🔍 Calculated dates for $newWeekKey: ${mondayDate.toIso8601String().split('T')[0]} to ${sundayDate.toIso8601String().split('T')[0]}');
-        }
+      // "Week 1 2027" uses the year in its name; a plain "Week 1" means the
+      // week 1 nearest to the roster being viewed.
+      final targetWeek = _isoWeekForName(newWeekKey);
+      if (targetWeek != null) {
+        mondayDate = targetWeek.monday;
+        sundayDate = targetWeek.sunday;
+        print('🔍 Calculated dates for $newWeekKey: ${mondayDate.toIso8601String().split('T')[0]} to ${sundayDate.toIso8601String().split('T')[0]}');
       }
       
       // Fallback to current week if parsing fails
@@ -2928,16 +2831,28 @@ class _ModernRosterTableState extends State<ModernRosterTable> {
     );
   }
 
-  // Get alternative week name format (toggle between with/without year)
-  String _getAlternativeWeekName(String weekName, int year) {
-    final match = RegExp(r'Week (\d+)(?: (\d{4}))?').firstMatch(weekName);
-    if (match == null) return weekName;
-    
-    final weekNum = match.group(1)!;
-    final hasYear = match.group(2) != null;
-    
-    // If it has year, return without year; if no year, return with year
-    return hasYear ? 'Week $weekNum' : 'Week $weekNum $year';
+  // The ISO week this roster covers, taken from its stored Monday when there
+  // is one (most reliable), otherwise from the roster name.
+  IsoWeek _currentIsoWeek(int weekNumberFromName) {
+    final employeeList = _getEmployeeList();
+    final storedStart = employeeList.isNotEmpty ? employeeList.first.rosterStartDate : null;
+    final monday = storedStart ?? widget.weekDates['Mon'];
+    if (monday != null) return IsoWeek.fromDate(monday);
+    final parsed = IsoWeek.parseRosterName(widget.rosterName);
+    return (parsed != null ? IsoWeek.resolve(parsed, TimeService.nowSync()) : null) ??
+        IsoWeek.nearest(weekNumberFromName, TimeService.nowSync());
+  }
+
+  // The ISO week a new roster name refers to: "Week 1 2027" uses its year;
+  // a plain "Week 1" means the week 1 nearest to the roster being viewed.
+  IsoWeek? _isoWeekForName(String rosterName) {
+    final parsed = IsoWeek.parseRosterName(rosterName);
+    if (parsed == null) return null;
+    final employeeList = _getEmployeeList();
+    final reference = (employeeList.isNotEmpty ? employeeList.first.rosterStartDate : null) ??
+        widget.weekDates['Mon'] ??
+        TimeService.nowSync();
+    return IsoWeek.resolve(parsed, reference);
   }
 
   void _showDeleteEmployeeDialog(String employeeName) {
