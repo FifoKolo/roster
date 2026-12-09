@@ -3,6 +3,7 @@ import '../models/employee_model.dart';
 import 'adaptive_roster_page.dart';
 import '../services/roster_storage.dart';
 import '../utils/iso_week.dart';
+import '../services/holiday_ledger.dart';
 import '../services/holiday_recalculation_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../main.dart' show SignInSignUpPage;
@@ -715,7 +716,7 @@ class _RosterManagerState extends State<RosterManager> {
         content: const Text(
           'This will scan all your weekly rosters and recalculate accumulated holiday hours in the correct order.\n\n'
           'This fixes any weeks that have incorrect holiday balances.\n\n'
-          'Custom accumulated/holiday overrides will be cleared so totals can rebuild from zero.\n\n'
+          'Unused holiday hours carry over into the new year. Custom values set in staff profiles are kept.\n\n'
           'This operation may take a few moments.',
         ),
         actions: [
@@ -1477,6 +1478,20 @@ class _RosterManagerState extends State<RosterManager> {
         await _copyRosterEmployeesOnly(sourceRosterName, newName);
       } else {
         await RosterStorage.copyRoster(sourceRosterName, newName);
+        // Profile overrides (custom base / holiday adjustments) belong to the
+        // week they were entered on; copying them would count them twice.
+        final copied = await RosterStorage.loadRoster(newName);
+        bool hadOverrides = false;
+        for (final e in copied) {
+          if (e.customAccumulatedHours != null || e.customHolidayHours != null) {
+            e.customAccumulatedHours = null;
+            e.customHolidayHours = null;
+            hadOverrides = true;
+          }
+        }
+        if (hadOverrides) {
+          await RosterStorage.saveRoster(newName, copied);
+        }
       }
 
       // Show success message
@@ -1502,33 +1517,32 @@ class _RosterManagerState extends State<RosterManager> {
   /// Copy roster with employees only (no shifts)
   Future<void> _copyRosterEmployeesOnly(String sourceRosterName, String newRosterName) async {
     // Use current week instead of asking user to select
-    final now = DateTime.now();
-    final monday = now.subtract(Duration(days: now.weekday - 1));
-    final sunday = monday.add(const Duration(days: 6));
+    final thisWeek = IsoWeek.fromDate(DateTime.now());
+    final monday = thisWeek.monday;
+    final sunday = thisWeek.sunday;
     
     // Load the source roster data
     final sourceEmployees = await RosterStorage.loadRoster(sourceRosterName);
     
-    // Create employees with empty shifts and new dates
-    final copiedEmployees = sourceEmployees
-        .asMap()
-        .entries
-        .map((entry) => Employee(
-          name: entry.value.name,
-          sortIndex: entry.key, // Preserve position
-          shifts: {}, // Empty shifts
-          employeeColor: entry.value.employeeColor,
-          accumulatedWorkedHours: entry.value.accumulatedWorkedHours,
-          accumulatedTotalHours: entry.value.accumulatedTotalHours,
-          accumulatedHolidayHours: entry.value.accumulatedHolidayHours,
-          accumulatedHolidayHoursUsed: entry.value.accumulatedHolidayHoursUsed,
-          accumulatedHolidayHoursEarned: entry.value.accumulatedHolidayHoursEarned,
-          customAccumulatedHours: entry.value.customAccumulatedHours,
-          customHolidayHours: entry.value.customHolidayHours,
-          rosterStartDate: monday, // NEW: Set the selected week dates
-          rosterEndDate: sunday,
-        ))
-        .toList();
+    // Create employees with empty shifts and new dates. Starting totals follow
+    // on from the end of the source week (same rules as "Next week"); the
+    // automatic recalculation tidies them up if the weeks aren't consecutive.
+    final copiedEmployees = sourceEmployees.asMap().entries.map((entry) {
+      final start = HolidayLedger.startOfNextWeek(entry.value, monday);
+      return Employee(
+        name: entry.value.name,
+        sortIndex: entry.key, // Preserve position
+        shifts: {}, // Empty shifts
+        employeeColor: entry.value.employeeColor,
+        accumulatedWorkedHours: start.worked,
+        accumulatedTotalHours: start.worked,
+        accumulatedHolidayHours: start.holidayBalance,
+        accumulatedHolidayHoursUsed: start.holidayUsed,
+        accumulatedHolidayHoursEarned: start.holidayEarned,
+        rosterStartDate: monday, // NEW: Set the selected week dates
+        rosterEndDate: sunday,
+      );
+    }).toList();
     
     // Create the new roster
     await RosterStorage.createRoster(newRosterName, copiedEmployees);

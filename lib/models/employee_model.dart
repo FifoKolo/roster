@@ -41,9 +41,12 @@ class Shift {
   double get duration {
     if (isHoliday || startTime == null || endTime == null) return 0;
     // Fix: month/day must be >= 1
-    final start = DateTime(0, 1, 1, startTime!.hour, startTime!.minute);
-    final end = DateTime(0, 1, 1, endTime!.hour, endTime!.minute);
-    return end.difference(start).inMinutes / 60.0;
+    final startMinutes = startTime!.hour * 60 + startTime!.minute;
+    var endMinutes = endTime!.hour * 60 + endTime!.minute;
+    // A shift that ends at or after midnight (e.g. 16:00 - 00:00 or
+    // 18:00 - 02:00) finishes the next day; it used to count as negative hours.
+    if (endMinutes < startMinutes) endMinutes += 24 * 60;
+    return (endMinutes - startMinutes) / 60.0;
   }
 
   // Human readable formatting used by table/PDF
@@ -77,7 +80,7 @@ class Shift {
         comment: json['comment'] as String?, // NEW
         isHoliday: (json['isHoliday'] as bool?) ?? false,
         customColor: (json['color'] is int) ? Color(json['color'] as int) : null,
-        customHolidayHours: json['customHolidayHours'] as double?, // NEW
+        customHolidayHours: (json['customHolidayHours'] as num?)?.toDouble(), // NEW
         enablePaidBreak: json['enablePaidBreak'] as bool?, // NEW
         customBreakMinutes: (json['customBreakMinutes'] as num?)?.toDouble(), // NEW
       );
@@ -323,52 +326,55 @@ class Employee {
     return shifts.values.fold(0, (sum, shift) => sum + shift.duration);
   }
 
-  // Calculate break time based on hours worked and global settings
-  double calculateBreakHours(bool enableAutomaticBreaks, String breakBehavior) {
-    double totalBreaks = 0.0;
+  /// Unpaid break deducted from one shift. Every break figure (weekly paid
+  /// hours, Mon-Sat / Sunday split, PDF columns) uses this one rule, so the
+  /// parts always add up to the total.
+  static double breakHoursForShift(
+    Shift shift, {
+    bool enableAutomaticBreaks = true,
+    String breakBehavior = 'per_shift_toggle',
+  }) {
+    if (shift.isHoliday) return 0.0; // No breaks for holiday shifts
 
-    // Calculate breaks for EACH individual shift
-    for (final shift in shifts.values) {
-      if (shift.isHoliday) continue; // No breaks for holiday shifts
-
-      // Always honor custom break minutes even when automatic breaks are off
-      if (shift.customBreakMinutes != null) {
-        totalBreaks += shift.customBreakMinutes! / 60.0;
-        continue;
-      }
-
-      // If automatic breaks are disabled globally, skip automatic logic
-      if (!enableAutomaticBreaks) continue;
-
-      final shiftHours = shift.duration;
-      bool shouldCalculateBreak = false;
-
-      // Determine if break should be calculated based on behavior
-      switch (breakBehavior) {
-        case 'always_on':
-          shouldCalculateBreak = true;
-          break;
-        case 'always_off':
-          shouldCalculateBreak = false;
-          break;
-        case 'per_shift_toggle':
-        default:
-          // Use per-shift setting, defaulting to true if not set
-          shouldCalculateBreak = shift.enablePaidBreak ?? true;
-          break;
-      }
-
-      if (shouldCalculateBreak) {
-        // Use automatic break calculation: 4.5hrs = 15min, 6hrs = 30min
-        if (shiftHours >= 6.0) {
-          totalBreaks += 0.5; // 30 minutes deducted per 6+ hour shift
-        } else if (shiftHours >= 4.5) {
-          totalBreaks += 0.25; // 15 minutes deducted per 4.5+ hour shift
-        }
-      }
+    // Always honor custom break minutes even when automatic breaks are off
+    if (shift.customBreakMinutes != null) {
+      return shift.customBreakMinutes! / 60.0;
     }
 
-    return totalBreaks;
+    // If automatic breaks are disabled globally, skip automatic logic
+    if (!enableAutomaticBreaks) return 0.0;
+
+    bool shouldCalculateBreak;
+    switch (breakBehavior) {
+      case 'always_on':
+        shouldCalculateBreak = true;
+        break;
+      case 'always_off':
+        shouldCalculateBreak = false;
+        break;
+      case 'per_shift_toggle':
+      default:
+        // Use per-shift setting, defaulting to true if not set
+        shouldCalculateBreak = shift.enablePaidBreak ?? true;
+        break;
+    }
+    if (!shouldCalculateBreak) return 0.0;
+
+    // Automatic break: 4.5hrs = 15min, 6hrs = 30min
+    final shiftHours = shift.duration;
+    if (shiftHours >= 6.0) return 0.5;
+    if (shiftHours >= 4.5) return 0.25;
+    return 0.0;
+  }
+
+  // Calculate break time based on hours worked and global settings
+  double calculateBreakHours(bool enableAutomaticBreaks, String breakBehavior) {
+    return shifts.values.fold(
+      0.0,
+      (sum, shift) => sum +
+          breakHoursForShift(shift,
+              enableAutomaticBreaks: enableAutomaticBreaks, breakBehavior: breakBehavior),
+    );
   }
 
   // Calculate break time based on hours worked
@@ -405,83 +411,55 @@ class Employee {
     return holidayHours;
   }
 
-  // Calculate remaining accumulated holiday hours after this roster
-  double get remainingAccumulatedHolidayHours {
-    // Custom holiday hours act as an additive adjustment to the accumulated balance
-    final baseHolidayHours = accumulatedHolidayHours + (customHolidayHours ?? 0.0);
+  // ---------------------------------------------------------------------
+  // Holiday hours. These getters are the single source of truth: the roster
+  // table, profile dialog, PDF, "next week" carry-forward and the automatic
+  // recalculation all use them, so the numbers always agree.
+  //
+  // Stored on each week (values at the START of that week):
+  //   accumulatedWorkedHours        hours counted so far this year
+  //   accumulatedHolidayHours       holiday balance (includes hours carried
+  //                                 over from last year)
+  //   accumulatedHolidayHoursEarned holiday earned so far this year
+  //   accumulatedHolidayHoursUsed   holiday taken so far this year
+  // customAccumulatedHours replaces accumulatedWorkedHours when set, and
+  // customHolidayHours is a one-off adjustment added to the balance.
+  // ---------------------------------------------------------------------
 
-    // ALWAYS calculate holiday hours earned this week (8% of worked hours)
-    final holidayEarnedThisWeek = totalPaidHours * 0.08;
-    
-    // Calculate total available = base + earned this week
-    final totalAvailable = baseHolidayHours + holidayEarnedThisWeek;
-    
-    // Subtract holiday hours used this week
-    return totalAvailable - totalHolidayHoursUsed;
-  }
+  static const double holidayAccrualRate = 0.08;
 
-  // Get holiday hours earned this week (8% of paid hours)
-  double get holidayHoursEarnedThisWeek {
-    return totalPaidHours * 0.08;
-  }
+  /// Hours that earn holiday this week: paid hours worked plus annual leave
+  /// taken (under Irish law, time on annual leave counts as hours worked).
+  double get hoursCountedForHoliday => totalPaidHours + totalHolidayHoursUsed;
+
+  /// Holiday hours earned this week (8% of the hours above).
+  double get holidayHoursEarnedThisWeek => hoursCountedForHoliday * holidayAccrualRate;
+
+  /// Holiday balance at the end of this week. Can go below zero if someone
+  /// took more leave than they had earned (shown in red).
+  double get remainingAccumulatedHolidayHours =>
+      accumulatedHolidayHours +
+      (customHolidayHours ?? 0.0) +
+      holidayHoursEarnedThisWeek -
+      totalHolidayHoursUsed;
+
+  /// Hours counted so far this year, including this week.
+  double get accumulatedHoursToDate =>
+      (customAccumulatedHours ?? accumulatedWorkedHours) + hoursCountedForHoliday;
+
+  /// Holiday earned so far this year, including this week.
+  double get holidayEarnedToDate => accumulatedHolidayHoursEarned + holidayHoursEarnedThisWeek;
+
+  /// Holiday taken so far this year, including this week.
+  double get holidayUsedToDate => accumulatedHolidayHoursUsed + totalHolidayHoursUsed;
 
   // Separate Mon-Sat vs Sunday hours (PAID hours after break deductions)
-  double get totalMondayToSaturdayPaidHours {
-    final weekdayShifts = shifts.entries.where((entry) {
-      // Use abbreviated day names that match the UI: Mon, Tue, Wed, Thu, Fri, Sat
-      final weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-      return weekdays.contains(entry.key);
-    });
-    
-    double totalPaid = 0.0;
-    
-    // Calculate paid hours for each weekday shift (scheduled - breaks)
-    for (final entry in weekdayShifts) {
-      final shift = entry.value;
-      final workedHours = shift.duration;
-      double shiftBreaks = 0.0;
-      
-      // Always honor custom break minutes
-      if (shift.customBreakMinutes != null) {
-        shiftBreaks = shift.customBreakMinutes! / 60.0;
-      } else {
-        // Calculate automatic breaks per shift (deducted time)
-        if (workedHours >= 6.0) {
-          shiftBreaks = 0.5; // 30 minutes deducted
-        } else if (workedHours >= 4.5) {
-          shiftBreaks = 0.25; // 15 minutes deducted
-        }
-      }
-      
-      totalPaid += workedHours - shiftBreaks; // SUBTRACT breaks
-    }
-    
-    return totalPaid;
-  }
+  static const List<String> _mondayToSaturday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
-  double get totalSundayPaidHours {
-    final sundayShift = shifts['Sun']; // Use 'Sun' not 'Sunday'
-    if (sundayShift == null) return 0.0;
-    
-    final workedHours = sundayShift.duration;
-    
-    // Calculate breaks for Sunday shift (deducted time)
-    double sundayBreaks = 0.0;
-    
-    // Always honor custom break minutes
-    if (sundayShift.customBreakMinutes != null) {
-      sundayBreaks = sundayShift.customBreakMinutes! / 60.0;
-    } else {
-      // Calculate automatic breaks
-      if (workedHours >= 6.0) {
-        sundayBreaks = 0.5; // 30 minutes deducted
-      } else if (workedHours >= 4.5) {
-        sundayBreaks = 0.25; // 15 minutes deducted
-      }
-    }
-    
-    return workedHours - sundayBreaks; // SUBTRACT breaks
-  }
+  double get totalMondayToSaturdayPaidHours =>
+      mondayToSaturdayWorkedHours - mondayToSaturdayBreakHours;
+
+  double get totalSundayPaidHours => sundayWorkedHours - sundayBreakHours;
 
   // For backward compatibility - now returns paid hours (after break deductions)
   double get totalHours {
@@ -499,34 +477,15 @@ class Employee {
 
   // Additional getters for detailed breakdown
   double get mondayToSaturdayWorkedHours {
-    final weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    final weekdayShifts = shifts.entries.where((entry) => weekdays.contains(entry.key));
-    return weekdayShifts.fold(0.0, (sum, entry) => sum + entry.value.duration);
+    return shifts.entries
+        .where((entry) => _mondayToSaturday.contains(entry.key))
+        .fold(0.0, (sum, entry) => sum + entry.value.duration);
   }
 
   double get mondayToSaturdayBreakHours {
-    final weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-    final weekdayShifts = shifts.entries.where((entry) => weekdays.contains(entry.key));
-    
-    double totalBreaks = 0.0;
-    for (final entry in weekdayShifts) {
-      final shift = entry.value;
-      
-      // Always honor custom break minutes
-      if (shift.customBreakMinutes != null) {
-        totalBreaks += shift.customBreakMinutes! / 60.0;
-        continue;
-      }
-      
-      // Otherwise use automatic calculation
-      final workedHours = shift.duration;
-      if (workedHours >= 6.0) {
-        totalBreaks += 0.5;
-      } else if (workedHours >= 4.5) {
-        totalBreaks += 0.25;
-      }
-    }
-    return totalBreaks;
+    return shifts.entries
+        .where((entry) => _mondayToSaturday.contains(entry.key))
+        .fold(0.0, (sum, entry) => sum + breakHoursForShift(entry.value));
   }
 
   double get sundayWorkedHours {
@@ -536,21 +495,7 @@ class Employee {
 
   double get sundayBreakHours {
     final sundayShift = shifts['Sun']; // Use 'Sun' not 'Sunday'
-    if (sundayShift == null) return 0.0;
-    
-    // Always honor custom break minutes
-    if (sundayShift.customBreakMinutes != null) {
-      return sundayShift.customBreakMinutes! / 60.0;
-    }
-    
-    // Otherwise use automatic calculation
-    final workedHours = sundayShift.duration;
-    if (workedHours >= 6.0) {
-      return 0.5;
-    } else if (workedHours >= 4.5) {
-      return 0.25;
-    }
-    return 0.0;
+    return sundayShift == null ? 0.0 : breakHoursForShift(sundayShift);
   }
 
   // Alias for PDF compatibility

@@ -6,6 +6,7 @@ import '../models/employee_model.dart';
 import '../models/salary_model.dart';
 import '../services/salary_service.dart';
 import '../services/roster_storage.dart';
+import '../services/holiday_recalculation_service.dart';
 import '../widgets/salary_profile_dialog.dart';
 import '../widgets/document_management_dialog.dart';
 import '../utils/responsive_helper.dart';
@@ -257,7 +258,7 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
                             SizedBox(height: isMobile ? 12 : 8),
                             _buildContractPdfRow(),
                             SizedBox(height: isMobile ? 12 : 8),
-                            _buildEditableHoursRow('Custom Base Hours', widget.employee.customAccumulatedHours ?? 0.0),
+                            _buildEditableHoursRow('Custom Base Hours', widget.employee.customAccumulatedHours ?? widget.employee.accumulatedWorkedHours),
                             SizedBox(height: isMobile ? 12 : 8),
                             _buildAccumulatedHoursDisplay(),
                             SizedBox(height: isMobile ? 12 : 8),
@@ -638,19 +639,25 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
           onSaved: (newValue) {
             setState(() {
               if (isBaseHours) {
+                // Holiday follows the hours: adding hours to the base adds 8%
+                // of the change to the holiday balance (and removing takes it
+                // away), instead of 8% of the whole base every time.
+                final previousBase = widget.employee.customAccumulatedHours ??
+                    widget.employee.accumulatedWorkedHours;
+                final holidayChange = (newValue - previousBase) * Employee.holidayAccrualRate;
                 widget.employee.customAccumulatedHours = newValue;
-                // Auto-calculate holiday hours as 8% of base (unless user overrides)
-                // Only auto-set if not previously customized
-                if (widget.employee.customHolidayHours == null) {
-                  widget.employee.customHolidayHours = newValue * 0.08;
-                }
+                final newAdjustment = (widget.employee.customHolidayHours ?? 0.0) + holidayChange;
+                widget.employee.customHolidayHours =
+                    newAdjustment.abs() < 0.005 ? null : newAdjustment;
               } else if (isHolidayHours) {
                 // For holiday hours, calculate the custom adjustment needed
                 // Total = accumulated + custom + earned this week
                 // So: custom = Total - accumulated - earned this week
+                // (can be negative, so the total can be lowered as well as raised)
                 final earnedThisWeek = widget.employee.holidayHoursEarnedThisWeek;
                 final customAdjustment = newValue - widget.employee.accumulatedHolidayHours - earnedThisWeek;
-                widget.employee.customHolidayHours = customAdjustment.clamp(0.0, double.infinity);
+                widget.employee.customHolidayHours =
+                    customAdjustment.abs() < 0.005 ? null : customAdjustment;
               } else {
                 // Other cases (fallback)
                 widget.employee.customHolidayHours = newValue;
@@ -667,8 +674,9 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
 
   Widget _buildAccumulatedHoursDisplay() {
     final isMobile = ResponsiveHelper.isMobile(context);
-    final base = widget.employee.customAccumulatedHours ?? 0.0;
-    final total = base + widget.employee.totalWorkedHours;
+    final base = widget.employee.customAccumulatedHours ?? widget.employee.accumulatedWorkedHours;
+    final thisWeek = widget.employee.hoursCountedForHoliday;
+    final total = widget.employee.accumulatedHoursToDate;
 
     return Container(
       width: double.infinity,
@@ -682,7 +690,7 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Accumulated Hours (base + this week)',
+            'Hours This Year (so far + this week)',
             style: TextStyle(fontSize: isMobile ? 13 : 14, fontWeight: FontWeight.w600, color: Colors.blueGrey[800]),
           ),
           const SizedBox(height: 6),
@@ -692,7 +700,7 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Base override: ${base.toStringAsFixed(2)} hrs • This week: ${widget.employee.totalWorkedHours.toStringAsFixed(2)} hrs',
+            'Before this week: ${base.toStringAsFixed(2)} hrs • This week: ${thisWeek.toStringAsFixed(2)} hrs (paid hours + holiday taken)',
             style: TextStyle(fontSize: isMobile ? 12 : 13, color: Colors.blueGrey[600]),
           ),
         ],
@@ -1210,10 +1218,12 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
                     onChanged: (val) {
                       setLocalState(() {
                         errorText = null;
-                        // When editing base hours, show suggested holiday calculation
+                        // When editing base hours, show the holiday change it causes
                         if (isBaseHours) {
                           final parsed = double.tryParse(val.trim());
-                          suggestedHolidayHours = parsed != null ? parsed * 0.08 : null;
+                          suggestedHolidayHours = parsed != null
+                              ? (parsed - initialValue) * Employee.holidayAccrualRate
+                              : null;
                         }
                       });
                     },
@@ -1233,7 +1243,9 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              'Holiday hrs will auto-set to ${suggestedHolidayHours!.toStringAsFixed(2)} (8%)',
+                              suggestedHolidayHours! >= 0
+                                  ? 'Adds ${suggestedHolidayHours!.toStringAsFixed(2)} holiday hrs (8% of the change)'
+                                  : 'Removes ${(-suggestedHolidayHours!).toStringAsFixed(2)} holiday hrs (8% of the change)',
                               style: TextStyle(fontSize: 12, color: Colors.blue[700]),
                             ),
                           ),
@@ -1288,20 +1300,20 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('Apply to future weeks?'),
+        title: const Text('Update later weeks?'),
         content: Text(
-          'Apply this value to ${widget.employee.name} in all future weeks?\n\n'
-          'This will set the same baseline for all upcoming rosters.',
+          'Recalculate the weeks after this one so ${widget.employee.name}\'s totals follow on from this value?\n\n'
+          'This also happens automatically the next time the app is opened.',
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('No, this week only'),
+            child: const Text('Later'),
           ),
           ElevatedButton(
             onPressed: () => Navigator.of(context).pop(true),
             style: ElevatedButton.styleFrom(backgroundColor: Colors.blue),
-            child: const Text('Yes, apply forward'),
+            child: const Text('Update now'),
           ),
         ],
       ),
@@ -1322,7 +1334,7 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
       context: progressContext,
       barrierDismissible: false,
       builder: (context) => AlertDialog(
-        title: const Text('Applying to future weeks...'),
+        title: const Text('Updating later weeks...'),
         content: const SizedBox(
           height: 60,
           child: Center(
@@ -1336,12 +1348,16 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
       final customAccum = isBase ? widget.employee.customAccumulatedHours : null;
       final customHoliday = isBase ? null : widget.employee.customHolidayHours;
 
-      final updatedCount = await RosterStorage.applyCustomValuesForward(
+      // Clear any old overrides on later weeks so they follow on from this
+      // one, then rebuild all totals.
+      await RosterStorage.applyCustomValuesForward(
         employeeName: widget.employee.name,
         customAccumulatedHours: customAccum,
         customHolidayHours: customHoliday,
         fromDate: widget.weekDates['Mon'],
       );
+      final result = await HolidayRecalculationService.recalculateAllWeeks();
+      final updatedCount = (result['employeesUpdated'] as int?) ?? 0;
 
       if (!mounted) return;
 
@@ -1354,8 +1370,8 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
           SnackBar(
             content: Text(
               updatedCount > 0
-                  ? 'Applied to $updatedCount future week(s)'
-                  : 'No future weeks found to update',
+                  ? 'Later weeks updated'
+                  : 'Later weeks were already up to date',
             ),
             backgroundColor: updatedCount > 0 ? Colors.green : Colors.orange,
           ),

@@ -7,6 +7,7 @@ import '../models/employee_model.dart';
 import '../services/irish_bank_holidays.dart';
 import '../services/roster_storage.dart';
 import '../services/time_service.dart';
+import '../services/holiday_ledger.dart';
 import '../utils/iso_week.dart';
 import '../services/orientation_service.dart';
 import '../screens/roster_page.dart';
@@ -2531,44 +2532,30 @@ class _ModernRosterTableState extends State<ModernRosterTable> {
       final newEmployees = <Employee>[];
       final employeeList = _getEmployeeList();
       for (final employee in employeeList) {
-        // Carry-forward accumulated values to next week (respect custom overrides)
-        final baseAccumWorked = employee.customAccumulatedHours ?? employee.accumulatedWorkedHours;
-        // Include both worked hours AND holiday hours (paid time off) in accumulation
-        final carryAccumWorked = baseAccumWorked + employee.totalWorkedHours + employee.totalHolidayHoursUsed;
-        final carryAccumTotal = baseAccumWorked + employee.totalWorkedHours + employee.totalHolidayHoursUsed;
-        
-        // Accumulate holiday hours used across weeks
-        final carryAccumHolidayUsed = employee.accumulatedHolidayHoursUsed + employee.totalHolidayHoursUsed;
-        
-        // Accumulate holiday hours earned across weeks (8% of paid hours)
-        final carryAccumHolidayEarned = employee.accumulatedHolidayHoursEarned + employee.holidayHoursEarnedThisWeek;
-        
-        // Validation: Accumulated hours should never decrease
-        if (carryAccumWorked < baseAccumWorked) {
-          print('⚠️ WARNING: ${employee.name} accumulated hours would decrease from $baseAccumWorked to $carryAccumWorked');
-        }
-        
-        // Holiday hours: Simple formula - start with current balance, add earned, subtract used
-        // accumulatedHolidayHours is the *remaining* available balance from previous week
-        // Include customHolidayHours adjustment if set (it's an additive bonus)
-        final baseHolidayBalance = employee.accumulatedHolidayHours + (employee.customHolidayHours ?? 0.0);
-        final carryHoliday = (baseHolidayBalance + employee.holidayHoursEarnedThisWeek - employee.totalHolidayHoursUsed).clamp(0.0, double.infinity);
+        // Starting totals for next week, using the same rules as the
+        // automatic recalculation (HolidayLedger): yearly counters restart in
+        // a new year, unused holiday carries over.
+        final start = HolidayLedger.startOfNextWeek(
+          employee,
+          mondayDate,
+          previousMonday: widget.weekDates['Mon'],
+        );
 
         final newEmployee = Employee(
           name: employee.name,
           sortIndex: employee.sortIndex, // Preserve insertion order
           shifts: <String, Shift>{}, // Empty shifts
-          accumulatedWorkedHours: carryAccumWorked,
-          accumulatedTotalHours: carryAccumTotal,
-          accumulatedHolidayHours: carryHoliday, // Starting balance + earned - used
-          accumulatedHolidayHoursUsed: carryAccumHolidayUsed, // Cumulative holiday hours used
-          accumulatedHolidayHoursEarned: carryAccumHolidayEarned, // Cumulative holiday hours earned
+          accumulatedWorkedHours: start.worked,
+          accumulatedTotalHours: start.worked,
+          accumulatedHolidayHours: start.holidayBalance,
+          accumulatedHolidayHoursUsed: start.holidayUsed,
+          accumulatedHolidayHoursEarned: start.holidayEarned,
           employeeColor: employee.employeeColor,
           rosterStartDate: mondayDate,
           rosterEndDate: sundayDate,
-          // Carry forward custom accumulated hours with this week's work added
-          customAccumulatedHours: carryAccumWorked,
-          // Clear custom holiday to allow automatic earning in future weeks
+          // Overrides belong to the week they were entered on; their effect is
+          // already included in the starting totals above.
+          customAccumulatedHours: null,
           customHolidayHours: null,
         );
         newEmployees.add(newEmployee);
@@ -2658,44 +2645,30 @@ class _ModernRosterTableState extends State<ModernRosterTable> {
         final employeeShifts =
             currentWeekShifts[employee.name] ?? <String, Shift>{};
 
-        // Carry-forward accumulated values to next week (respect custom overrides)
-        final baseAccumWorked = employee.customAccumulatedHours ?? employee.accumulatedWorkedHours;
-        // Include both worked hours AND holiday hours (paid time off) in accumulation
-        final carryAccumWorked = baseAccumWorked + employee.totalWorkedHours + employee.totalHolidayHoursUsed;
-        final carryAccumTotal = baseAccumWorked + employee.totalWorkedHours + employee.totalHolidayHoursUsed;
-        
-        // Accumulate holiday hours used across weeks
-        final carryAccumHolidayUsed = employee.accumulatedHolidayHoursUsed + employee.totalHolidayHoursUsed;
-        
-        // Accumulate holiday hours earned across weeks (8% of paid hours)
-        final carryAccumHolidayEarned = employee.accumulatedHolidayHoursEarned + employee.holidayHoursEarnedThisWeek;
-        
-        // Validation: Accumulated hours should never decrease
-        if (carryAccumWorked < baseAccumWorked) {
-          print('⚠️ WARNING: ${employee.name} accumulated hours would decrease from $baseAccumWorked to $carryAccumWorked');
-        }
-        
-        // Holiday hours: Simple formula - start with current balance, add earned, subtract used
-        // accumulatedHolidayHours is the *remaining* available balance from previous week
-        // Include customHolidayHours adjustment if set (it's an additive bonus)
-        final baseHolidayBalance = employee.accumulatedHolidayHours + (employee.customHolidayHours ?? 0.0);
-        final carryHoliday = (baseHolidayBalance + employee.holidayHoursEarnedThisWeek - employee.totalHolidayHoursUsed).clamp(0.0, double.infinity);
+        // Starting totals for next week, using the same rules as the
+        // automatic recalculation (HolidayLedger): yearly counters restart in
+        // a new year, unused holiday carries over.
+        final start = HolidayLedger.startOfNextWeek(
+          employee,
+          mondayDate!,
+          previousMonday: widget.weekDates['Mon'],
+        );
 
         final newEmployee = Employee(
           name: employee.name,
           sortIndex: employee.sortIndex, // Preserve insertion order
           shifts: Map<String, Shift>.from(employeeShifts), // Copy all shifts
-          accumulatedWorkedHours: carryAccumWorked,
-          accumulatedTotalHours: carryAccumTotal,
-          accumulatedHolidayHours: carryHoliday, // Starting balance + earned - used
-          accumulatedHolidayHoursUsed: carryAccumHolidayUsed, // Cumulative holiday hours used
-          accumulatedHolidayHoursEarned: carryAccumHolidayEarned, // Cumulative holiday hours earned
+          accumulatedWorkedHours: start.worked,
+          accumulatedTotalHours: start.worked,
+          accumulatedHolidayHours: start.holidayBalance,
+          accumulatedHolidayHoursUsed: start.holidayUsed,
+          accumulatedHolidayHoursEarned: start.holidayEarned,
           employeeColor: employee.employeeColor,
           rosterStartDate: mondayDate,
           rosterEndDate: sundayDate,
-          // Carry forward custom accumulated hours with this week's work added
-          customAccumulatedHours: carryAccumWorked,
-          // Clear custom holiday to allow automatic earning in future weeks
+          // Overrides belong to the week they were entered on; their effect is
+          // already included in the starting totals above.
+          customAccumulatedHours: null,
           customHolidayHours: null,
         );
         newEmployees.add(newEmployee);

@@ -1,0 +1,92 @@
+import '../models/employee_model.dart';
+import '../utils/iso_week.dart';
+
+/// Starting values for one employee at the beginning of a week.
+class HolidayStart {
+  final double worked;
+  final double holidayBalance;
+  final double holidayEarned;
+  final double holidayUsed;
+
+  const HolidayStart({
+    required this.worked,
+    required this.holidayBalance,
+    required this.holidayEarned,
+    required this.holidayUsed,
+  });
+
+  static const zero = HolidayStart(
+    worked: 0.0,
+    holidayBalance: 0.0,
+    holidayEarned: 0.0,
+    holidayUsed: 0.0,
+  );
+}
+
+/// How one week's figures roll into the next.
+///
+/// Used both when "Next week" creates a roster and by the automatic
+/// recalculation, so both always produce the same numbers.
+///
+/// - Year boundary: the ISO week-year, the same year shown in roster names.
+///   "Week 53 2026" belongs to 2026; "Week 1 2027" starts 2027.
+/// - At a new year the yearly counters (hours counted, holiday earned,
+///   holiday used) restart at 0, and the unused holiday balance carries over.
+class HolidayLedger {
+  static int yearOf(DateTime monday) => IsoWeek.fromDate(monday).year;
+
+  /// The starting values for the week beginning [nextMonday], following on
+  /// from [previous] (that employee's row in an earlier week).
+  ///
+  /// [previousMonday] is used when [previous] has no stored dates.
+  static HolidayStart startOfNextWeek(
+    Employee previous,
+    DateTime nextMonday, {
+    DateTime? previousMonday,
+  }) {
+    final balance = previous.remainingAccumulatedHolidayHours;
+    final prevStart = previous.rosterStartDate ?? previousMonday;
+    final isNewYear = prevStart != null && yearOf(prevStart) != yearOf(nextMonday);
+
+    if (isNewYear) {
+      return HolidayStart(
+        worked: 0.0,
+        holidayBalance: balance, // unused holiday carries over
+        holidayEarned: 0.0,
+        holidayUsed: 0.0,
+      );
+    }
+    return HolidayStart(
+      worked: previous.accumulatedHoursToDate,
+      holidayBalance: balance,
+      holidayEarned: previous.holidayEarnedToDate,
+      holidayUsed: previous.holidayUsedToDate,
+    );
+  }
+
+  /// Writes [start] into [employee]'s stored starting values.
+  /// Returns true if anything changed.
+  static bool applyStart(Employee employee, HolidayStart start) {
+    bool differs(double a, double b) => (a - b).abs() > 0.005;
+    final changed = differs(employee.accumulatedWorkedHours, start.worked) ||
+        differs(employee.accumulatedTotalHours, start.worked) ||
+        differs(employee.accumulatedHolidayHours, start.holidayBalance) ||
+        differs(employee.accumulatedHolidayHoursEarned, start.holidayEarned) ||
+        differs(employee.accumulatedHolidayHoursUsed, start.holidayUsed);
+
+    employee.accumulatedWorkedHours = start.worked;
+    employee.accumulatedTotalHours = start.worked;
+    employee.accumulatedHolidayHours = start.holidayBalance;
+    employee.accumulatedHolidayHoursEarned = start.holidayEarned;
+    employee.accumulatedHolidayHoursUsed = start.holidayUsed;
+    return changed;
+  }
+
+  /// True when a stored "custom base hours" value is only an automatic copy
+  /// of the week's own starting figure (older versions wrote one onto every
+  /// new week). Those aren't real overrides and must not pin later totals.
+  static bool isAutomaticBaseCopy(Employee employee) {
+    final custom = employee.customAccumulatedHours;
+    return custom != null && (custom - employee.accumulatedWorkedHours).abs() <= 0.01;
+  }
+}
