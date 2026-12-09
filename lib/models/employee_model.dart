@@ -422,8 +422,11 @@ class Employee {
   //                                 over from last year)
   //   accumulatedHolidayHoursEarned holiday earned so far this year
   //   accumulatedHolidayHoursUsed   holiday taken so far this year
-  // customAccumulatedHours replaces accumulatedWorkedHours when set, and
-  // customHolidayHours is a one-off adjustment added to the balance.
+  // Profile overrides, entered on one week:
+  //   customAccumulatedHours  corrects "hours so far this year"; the holiday
+  //                           for the corrected hours (8% of the difference)
+  //                           follows automatically
+  //   customHolidayHours      a manual holiday adjustment (+ or -)
   // ---------------------------------------------------------------------
 
   static const double holidayAccrualRate = 0.08;
@@ -435,25 +438,34 @@ class Employee {
   /// Holiday hours earned this week (8% of the hours above).
   double get holidayHoursEarnedThisWeek => hoursCountedForHoliday * holidayAccrualRate;
 
-  /// Holiday balance at the end of this week. Can go below zero if someone
-  /// took more leave than they had earned (shown in red).
-  double get remainingAccumulatedHolidayHours =>
+  /// Holiday that comes with a "custom base hours" correction: 8% of the
+  /// hours added (or removed) by it. Clearing the correction removes it too.
+  double get baseCorrectionHolidayHours => customAccumulatedHours == null
+      ? 0.0
+      : (customAccumulatedHours! - accumulatedWorkedHours) * holidayAccrualRate;
+
+  /// Holiday available this week before any is taken.
+  double get availableHolidayHours =>
       accumulatedHolidayHours +
       (customHolidayHours ?? 0.0) +
-      holidayHoursEarnedThisWeek -
-      totalHolidayHoursUsed;
+      baseCorrectionHolidayHours +
+      holidayHoursEarnedThisWeek;
+
+  /// Holiday balance at the end of this week. Can go below zero if someone
+  /// took more leave than they had earned (shown in red).
+  double get remainingAccumulatedHolidayHours => availableHolidayHours - totalHolidayHoursUsed;
 
   /// Hours counted so far this year, including this week.
   double get accumulatedHoursToDate =>
       (customAccumulatedHours ?? accumulatedWorkedHours) + hoursCountedForHoliday;
 
-  /// Holiday earned so far this year, including this week.
-  double get holidayEarnedToDate => accumulatedHolidayHoursEarned + holidayHoursEarnedThisWeek;
+  /// Holiday earned so far this year, including this week (always 8% of the
+  /// hours counted so far this year).
+  double get holidayEarnedToDate => accumulatedHoursToDate * holidayAccrualRate;
 
   /// Holiday taken so far this year, including this week.
   double get holidayUsedToDate => accumulatedHolidayHoursUsed + totalHolidayHoursUsed;
 
-  // Separate Mon-Sat vs Sunday hours (PAID hours after break deductions)
   static const List<String> _mondayToSaturday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
   double get totalMondayToSaturdayPaidHours =>

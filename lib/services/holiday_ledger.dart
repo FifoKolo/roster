@@ -38,14 +38,15 @@ class HolidayLedger {
   /// The starting values for the week beginning [nextMonday], following on
   /// from [previous] (that employee's row in an earlier week).
   ///
-  /// [previousMonday] is used when [previous] has no stored dates.
+  /// [previousMonday] is the Monday of [previous]'s week when the caller
+  /// knows it (it takes priority over [previous]'s stored date).
   static HolidayStart startOfNextWeek(
     Employee previous,
     DateTime nextMonday, {
     DateTime? previousMonday,
   }) {
     final balance = previous.remainingAccumulatedHolidayHours;
-    final prevStart = previous.rosterStartDate ?? previousMonday;
+    final prevStart = previousMonday ?? previous.rosterStartDate;
     final isNewYear = prevStart != null && yearOf(prevStart) != yearOf(nextMonday);
 
     if (isNewYear) {
@@ -84,7 +85,9 @@ class HolidayLedger {
 
   /// True when a stored "custom base hours" value is only an automatic copy
   /// of the week's own starting figure (older versions wrote one onto every
-  /// new week). Those aren't real overrides and must not pin later totals.
+  /// new week). Only used once, by the one-time cleanup in the
+  /// recalculation, so a genuine override is never removed later just
+  /// because the numbers happen to match.
   static bool isAutomaticBaseCopy(Employee employee) {
     final custom = employee.customAccumulatedHours;
     return custom != null && (custom - employee.accumulatedWorkedHours).abs() <= 0.01;

@@ -262,7 +262,7 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
                             SizedBox(height: isMobile ? 12 : 8),
                             _buildAccumulatedHoursDisplay(),
                             SizedBox(height: isMobile ? 12 : 8),
-                            _buildEditableHoursRow('Total Holiday Hours Available', widget.employee.accumulatedHolidayHours + (widget.employee.customHolidayHours ?? 0.0) + widget.employee.holidayHoursEarnedThisWeek),
+                            _buildEditableHoursRow('Total Holiday Hours Available', widget.employee.availableHolidayHours),
                             SizedBox(height: isMobile ? 12 : 8),
                             _buildTotalHolidayHoursDisplay(),
                           ],
@@ -639,23 +639,17 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
           onSaved: (newValue) {
             setState(() {
               if (isBaseHours) {
-                // Holiday follows the hours: adding hours to the base adds 8%
-                // of the change to the holiday balance (and removing takes it
-                // away), instead of 8% of the whole base every time.
-                final previousBase = widget.employee.customAccumulatedHours ??
-                    widget.employee.accumulatedWorkedHours;
-                final holidayChange = (newValue - previousBase) * Employee.holidayAccrualRate;
-                widget.employee.customAccumulatedHours = newValue;
-                final newAdjustment = (widget.employee.customHolidayHours ?? 0.0) + holidayChange;
-                widget.employee.customHolidayHours =
-                    newAdjustment.abs() < 0.005 ? null : newAdjustment;
+                // Corrects "hours so far this year". The holiday for the
+                // corrected hours (8% of the difference) follows automatically
+                // (Employee.baseCorrectionHolidayHours).
+                widget.employee.customAccumulatedHours =
+                    (newValue - widget.employee.accumulatedWorkedHours).abs() < 0.005 ? null : newValue;
               } else if (isHolidayHours) {
-                // For holiday hours, calculate the custom adjustment needed
-                // Total = accumulated + custom + earned this week
-                // So: custom = Total - accumulated - earned this week
-                // (can be negative, so the total can be lowered as well as raised)
-                final earnedThisWeek = widget.employee.holidayHoursEarnedThisWeek;
-                final customAdjustment = newValue - widget.employee.accumulatedHolidayHours - earnedThisWeek;
+                // Manual holiday adjustment needed to reach the total typed in.
+                // Can be negative, so the total can be lowered as well as raised.
+                final withoutAdjustment =
+                    widget.employee.availableHolidayHours - (widget.employee.customHolidayHours ?? 0.0);
+                final customAdjustment = newValue - withoutAdjustment;
                 widget.employee.customHolidayHours =
                     customAdjustment.abs() < 0.005 ? null : customAdjustment;
               } else {
@@ -710,22 +704,13 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
 
   Widget _buildTotalHolidayHoursDisplay() {
     final isMobile = ResponsiveHelper.isMobile(context);
-    final isCustomized = widget.employee.customHolidayHours != null;
-    // Custom holiday hours is ADDITIVE to accumulated, not a replacement
-    final baseHolidayHours = widget.employee.accumulatedHolidayHours + (widget.employee.customHolidayHours ?? 0.0);
-    
-    print('🔍 _buildTotalHolidayHoursDisplay for ${widget.employee.name}:');
-    print('   isCustomized: $isCustomized');
-    print('   customHolidayHours: ${widget.employee.customHolidayHours}');
-    print('   accumulatedHolidayHours: ${widget.employee.accumulatedHolidayHours}');
-    print('   baseHolidayHours: $baseHolidayHours');
-    
-    // ALWAYS add earned hours (8% of paid hours) to the pool, regardless of customization
-    // The custom adjustment is just an additional amount given by management
-    final earnedThisWeek = widget.employee.holidayHoursEarnedThisWeek;
-    final totalHolidayHours = baseHolidayHours + earnedThisWeek;
-    final usedThisWeek = widget.employee.totalHolidayHoursUsed;
-    final remaining = totalHolidayHours - usedThisWeek;
+    final e = widget.employee;
+    final adjustments = (e.customHolidayHours ?? 0.0) + e.baseCorrectionHolidayHours;
+    final isCustomized = adjustments.abs() >= 0.005;
+    final earnedThisWeek = e.holidayHoursEarnedThisWeek;
+    final totalHolidayHours = e.availableHolidayHours;
+    final usedThisWeek = e.totalHolidayHoursUsed;
+    final remaining = e.remainingAccumulatedHolidayHours;
 
     return Container(
       width: double.infinity,
@@ -750,8 +735,8 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
           const SizedBox(height: 4),
           Text(
             isCustomized
-                ? 'Base: ${widget.employee.accumulatedHolidayHours.toStringAsFixed(2)} + Custom: ${widget.employee.customHolidayHours!.toStringAsFixed(2)} + Earned: ${earnedThisWeek.toStringAsFixed(2)} hrs'
-                : 'Base: ${widget.employee.accumulatedHolidayHours.toStringAsFixed(2)} hrs • Earned this week: ${earnedThisWeek.toStringAsFixed(2)} hrs',
+                ? 'Base: ${e.accumulatedHolidayHours.toStringAsFixed(2)} + Adjustments: ${adjustments.toStringAsFixed(2)} + Earned: ${earnedThisWeek.toStringAsFixed(2)} hrs'
+                : 'Base: ${e.accumulatedHolidayHours.toStringAsFixed(2)} hrs • Earned this week: ${earnedThisWeek.toStringAsFixed(2)} hrs',
             style: TextStyle(fontSize: isMobile ? 12 : 13, color: Colors.teal[600]),
           ),
           const SizedBox(height: 2),
@@ -1357,6 +1342,9 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
         fromDate: widget.weekDates['Mon'],
       );
       final result = await HolidayRecalculationService.recalculateAllWeeks();
+      if (result['success'] != true) {
+        throw Exception(result['message'] ?? 'Recalculation failed');
+      }
       final updatedCount = (result['employeesUpdated'] as int?) ?? 0;
 
       if (!mounted) return;

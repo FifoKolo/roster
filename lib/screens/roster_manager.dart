@@ -1478,21 +1478,8 @@ class _RosterManagerState extends State<RosterManager> {
         await _copyRosterEmployeesOnly(sourceRosterName, newName);
       } else {
         await RosterStorage.copyRoster(sourceRosterName, newName);
-        // Profile overrides (custom base / holiday adjustments) belong to the
-        // week they were entered on; copying them would count them twice.
-        final copied = await RosterStorage.loadRoster(newName);
-        bool hadOverrides = false;
-        for (final e in copied) {
-          if (e.customAccumulatedHours != null || e.customHolidayHours != null) {
-            e.customAccumulatedHours = null;
-            e.customHolidayHours = null;
-            hadOverrides = true;
-          }
-        }
-        if (hadOverrides) {
-          await RosterStorage.saveRoster(newName, copied);
-        }
       }
+      await _alignCopiedWeekRoster(sourceRosterName, newName);
 
       // Show success message
       if (mounted) {
@@ -1514,35 +1501,73 @@ class _RosterManagerState extends State<RosterManager> {
     }
   }
 
+  /// After copying [sourceName] to [newName]: if the copy is a week roster
+  /// for a different week than the source, give it that week's dates, drop
+  /// the source's profile overrides (they belong to the source week) and
+  /// rebuild the totals so they follow on from the real previous week.
+  /// Copies of the same week, and non-week rosters, stay exact duplicates.
+  Future<void> _alignCopiedWeekRoster(String sourceName, String newName) async {
+    if (!RegExp(r'^Week\s+\d+', caseSensitive: false).hasMatch(newName)) return;
+    final copied = await RosterStorage.loadRoster(newName);
+    if (copied.isEmpty) return;
+
+    final now = DateTime.now();
+    final source = await RosterStorage.loadRoster(sourceName);
+    final sourceMonday = IsoWeek.rosterMonday(
+        sourceName, source.isNotEmpty ? source.first.rosterStartDate : null, now);
+    final parsed = IsoWeek.parseRosterName(newName);
+    final destWeek = parsed == null ? null : IsoWeek.resolve(parsed, sourceMonday ?? now);
+    if (destWeek == null) return;
+    if (sourceMonday != null && IsoWeek.fromDate(sourceMonday) == destWeek) return;
+
+    for (final e in copied) {
+      e.rosterStartDate = destWeek.monday;
+      e.rosterEndDate = destWeek.sunday;
+      e.customAccumulatedHours = null;
+      e.customHolidayHours = null;
+      HolidayLedger.applyStart(e, HolidayStart.zero);
+    }
+    await RosterStorage.saveRoster(newName, copied);
+    await HolidayRecalculationService.recalculateAllWeeks();
+  }
+
   /// Copy roster with employees only (no shifts)
   Future<void> _copyRosterEmployeesOnly(String sourceRosterName, String newRosterName) async {
-    // Use current week instead of asking user to select
-    final thisWeek = IsoWeek.fromDate(DateTime.now());
-    final monday = thisWeek.monday;
-    final sunday = thisWeek.sunday;
-    
     // Load the source roster data
     final sourceEmployees = await RosterStorage.loadRoster(sourceRosterName);
-    
-    // Create employees with empty shifts and new dates. Starting totals follow
-    // on from the end of the source week (same rules as "Next week"); the
-    // automatic recalculation tidies them up if the weeks aren't consecutive.
-    final copiedEmployees = sourceEmployees.asMap().entries.map((entry) {
-      final start = HolidayLedger.startOfNextWeek(entry.value, monday);
-      return Employee(
-        name: entry.value.name,
-        sortIndex: entry.key, // Preserve position
-        shifts: {}, // Empty shifts
-        employeeColor: entry.value.employeeColor,
-        accumulatedWorkedHours: start.worked,
-        accumulatedTotalHours: start.worked,
-        accumulatedHolidayHours: start.holidayBalance,
-        accumulatedHolidayHoursUsed: start.holidayUsed,
-        accumulatedHolidayHoursEarned: start.holidayEarned,
-        rosterStartDate: monday, // NEW: Set the selected week dates
-        rosterEndDate: sunday,
-      );
-    }).toList();
+
+    // Dates: the week in the new name if it has one, otherwise this week.
+    final now = DateTime.now();
+    final sourceMonday = IsoWeek.rosterMonday(sourceRosterName,
+        sourceEmployees.isNotEmpty ? sourceEmployees.first.rosterStartDate : null, now);
+    final parsed = IsoWeek.parseRosterName(newRosterName);
+    final destWeek = (parsed != null ? IsoWeek.resolve(parsed, sourceMonday ?? now) : null) ??
+        IsoWeek.fromDate(now);
+    final monday = destWeek.monday;
+    final sunday = destWeek.sunday;
+
+    // Create employees with empty shifts and the source's starting totals.
+    // If this is a week roster for a different week, _alignCopiedWeekRoster
+    // then rebuilds the totals from the real previous week.
+    final copiedEmployees = sourceEmployees
+        .asMap()
+        .entries
+        .map((entry) => Employee(
+          name: entry.value.name,
+          sortIndex: entry.key, // Preserve position
+          shifts: {}, // Empty shifts
+          employeeColor: entry.value.employeeColor,
+          accumulatedWorkedHours: entry.value.accumulatedWorkedHours,
+          accumulatedTotalHours: entry.value.accumulatedTotalHours,
+          accumulatedHolidayHours: entry.value.accumulatedHolidayHours,
+          accumulatedHolidayHoursUsed: entry.value.accumulatedHolidayHoursUsed,
+          accumulatedHolidayHoursEarned: entry.value.accumulatedHolidayHoursEarned,
+          customAccumulatedHours: entry.value.customAccumulatedHours,
+          customHolidayHours: entry.value.customHolidayHours,
+          rosterStartDate: monday, // NEW: Set the selected week dates
+          rosterEndDate: sunday,
+        ))
+        .toList();
     
     // Create the new roster
     await RosterStorage.createRoster(newRosterName, copiedEmployees);

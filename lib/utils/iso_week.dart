@@ -86,6 +86,22 @@ class IsoWeek {
     return nearest(parsed.week, reference);
   }
 
+  /// The Monday a week roster covers. A year written in the name
+  /// ("Week 1 2027") wins, because copied rosters can carry another week's
+  /// stored dates; otherwise the stored date; otherwise the nearest week with
+  /// that number to [reference]. Null if the name isn't a week name and
+  /// there's no stored date.
+  static DateTime? rosterMonday(String rosterName, DateTime? storedStart, DateTime reference) {
+    final parsed = parseRosterName(rosterName);
+    if (parsed != null && parsed.year != null) {
+      final explicit = resolve(parsed, reference);
+      if (explicit != null) return explicit.monday;
+    }
+    if (storedStart != null) return fromDate(storedStart).monday;
+    if (parsed != null) return resolve(parsed, reference)?.monday;
+    return null;
+  }
+
   /// Finds "Week N" or "Week N YYYY" anywhere in a roster name.
   static ParsedWeekName? parseRosterName(String name) {
     final match = RegExp(r'Week\s+(\d+)(?:\s+(\d{4}))?', caseSensitive: false)

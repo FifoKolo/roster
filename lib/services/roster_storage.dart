@@ -752,8 +752,10 @@ class RosterStorage {
         if (IsoWeek.parseRosterName(rosterName) == null) continue; // week rosters only
 
         final employees = await loadRoster(rosterName);
-        final start = employees.isNotEmpty ? employees.first.rosterStartDate : null;
-        if (start == null || !IsoWeek.dateOnly(start).isAfter(reference)) continue;
+        if (employees.isEmpty) continue;
+        final monday = IsoWeek.rosterMonday(
+            rosterName, employees.first.rosterStartDate, DateTime.now());
+        if (monday == null || !monday.isAfter(reference)) continue;
 
         bool updated = false;
         for (final emp in employees) {

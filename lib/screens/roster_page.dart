@@ -199,7 +199,8 @@ class _RosterPageState extends State<RosterPage> {
         if (!isBlank(emp)) continue;
         final previous = previousByKey[Employee.canonicalStaffKey(emp.name)];
         if (previous == null) continue; // not on last week's roster: a new starter
-        final start = HolidayLedger.startOfNextWeek(previous, currentStart);
+        final start = HolidayLedger.startOfNextWeek(previous, currentStart,
+            previousMonday: IsoWeek.fromDate(currentStart).previous.monday);
         if (HolidayLedger.applyStart(emp, start)) {
           anyUpdated = true;
           print('  ✅ Filled in starting totals for ${emp.name} from $prevWeekName');
