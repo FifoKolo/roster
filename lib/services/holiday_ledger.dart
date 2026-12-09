@@ -83,13 +83,31 @@ class HolidayLedger {
     return changed;
   }
 
-  /// True when a stored "custom base hours" value is only an automatic copy
-  /// of the week's own starting figure (older versions wrote one onto every
-  /// new week). Only used once, by the one-time cleanup in the
-  /// recalculation, so a genuine override is never removed later just
-  /// because the numbers happen to match.
-  static bool isAutomaticBaseCopy(Employee employee) {
-    final custom = employee.customAccumulatedHours;
-    return custom != null && (custom - employee.accumulatedWorkedHours).abs() <= 0.01;
+  /// One-time clean-up of values written automatically by older versions.
+  /// Only used once per set of rosters (see HolidayRecalculationService), so
+  /// a genuine override is never removed later just because numbers match.
+  /// Returns true if anything changed.
+  ///
+  /// - Older versions copied the week's own starting figure into "custom base
+  ///   hours" on every new week. A copy equal to the starting figure has no
+  ///   effect today, but would freeze the totals if earlier weeks change.
+  /// - Older profile edits also stored 8% of a custom base as a separate
+  ///   holiday adjustment. The holiday for a base correction is now worked
+  ///   out automatically, so keeping that adjustment would count it twice.
+  static bool clearLegacyAutomaticValues(Employee employee) {
+    bool changed = false;
+    final base = employee.customAccumulatedHours;
+    final holiday = employee.customHolidayHours;
+    if (base != null &&
+        holiday != null &&
+        (holiday - base * Employee.holidayAccrualRate).abs() <= 0.01) {
+      employee.customHolidayHours = null;
+      changed = true;
+    }
+    if (base != null && (base - employee.accumulatedWorkedHours).abs() <= 0.01) {
+      employee.customAccumulatedHours = null;
+      changed = true;
+    }
+    return changed;
   }
 }

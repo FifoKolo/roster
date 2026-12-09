@@ -5,8 +5,10 @@ import 'holiday_ledger.dart';
 import 'roster_storage.dart';
 
 class HolidayRecalculationService {
-  /// Set once old automatic "custom base hours" copies have been removed.
-  static const _baseCopiesClearedKey = 'holidayLedgerBaseCopiesCleared_v1';
+  /// Remembers (per account / local rosters) that the one-time clean-up of
+  /// values written automatically by older versions has been done.
+  static String get _legacyCleanupKey =>
+      'holidayLedgerLegacyCleanup_v1_${RosterStorage.dataOwnerKey}';
 
   /// Rebuilds every week roster's starting totals (hours counted, holiday
   /// balance, earned, used) in date order, using the same rules as the
@@ -51,10 +53,10 @@ class HolidayRecalculationService {
       final ordered = mondays.keys.toList()
         ..sort((a, b) => mondays[a]!.compareTo(mondays[b]!));
 
-      // One-time cleanup of automatic "custom base hours" copies written by
-      // older versions onto every new week.
+      // One-time clean-up of values written automatically by older versions.
       final prefs = await SharedPreferences.getInstance();
-      final clearBaseCopies = !(prefs.getBool(_baseCopiesClearedKey) ?? false);
+      final cleanupKey = _legacyCleanupKey;
+      final runLegacyCleanup = !(prefs.getBool(cleanupKey) ?? false);
 
       print('📋 Processing ${ordered.length} weekly rosters in date order');
 
@@ -75,8 +77,7 @@ class HolidayRecalculationService {
           final key = Employee.canonicalStaffKey(employee.name);
           bool rowChanged = false;
 
-          if (clearBaseCopies && HolidayLedger.isAutomaticBaseCopy(employee)) {
-            employee.customAccumulatedHours = null;
+          if (runLegacyCleanup && HolidayLedger.clearLegacyAutomaticValues(employee)) {
             rowChanged = true;
           }
 
@@ -103,8 +104,8 @@ class HolidayRecalculationService {
         weeksProcessed++;
       }
 
-      if (clearBaseCopies) {
-        await prefs.setBool(_baseCopiesClearedKey, true);
+      if (runLegacyCleanup) {
+        await prefs.setBool(cleanupKey, true);
       }
 
       print('🎉 Recalculation complete: $weeksProcessed weeks checked, '

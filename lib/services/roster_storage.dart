@@ -62,6 +62,11 @@ class RosterStorage {
   static bool _useCloud = false;
   static String? _uid;
 
+  /// Identifies whose rosters are being used on this device: the signed-in
+  /// account, or this device's local (signed-out) rosters. Used to remember
+  /// one-time data clean-ups per set of rosters.
+  static String get dataOwnerKey => (_useCloud && _uid != null) ? 'cloud_$_uid' : 'local';
+
   // Local stream controllers (live updates in local mode)
   static final _namesCtrl = StreamController<List<String>>.broadcast();
   static final Map<String, StreamController<List<Employee>>> _rosterCtrls = {};
