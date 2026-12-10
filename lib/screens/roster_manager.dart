@@ -3,6 +3,7 @@ import '../models/employee_model.dart';
 import 'adaptive_roster_page.dart';
 import '../services/roster_storage.dart';
 import '../utils/iso_week.dart';
+import '../services/holiday_ledger.dart';
 import '../services/holiday_recalculation_service.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../main.dart' show SignInSignUpPage;
@@ -715,7 +716,7 @@ class _RosterManagerState extends State<RosterManager> {
         content: const Text(
           'This will scan all your weekly rosters and recalculate accumulated holiday hours in the correct order.\n\n'
           'This fixes any weeks that have incorrect holiday balances.\n\n'
-          'Custom accumulated/holiday overrides will be cleared so totals can rebuild from zero.\n\n'
+          'Unused holiday hours carry over into the new year. Custom values set in staff profiles are kept.\n\n'
           'This operation may take a few moments.',
         ),
         actions: [
@@ -1478,6 +1479,7 @@ class _RosterManagerState extends State<RosterManager> {
       } else {
         await RosterStorage.copyRoster(sourceRosterName, newName);
       }
+      await _alignCopiedWeekRoster(sourceRosterName, newName);
 
       // Show success message
       if (mounted) {
@@ -1499,17 +1501,54 @@ class _RosterManagerState extends State<RosterManager> {
     }
   }
 
+  /// After copying [sourceName] to [newName]: if the copy is a week roster
+  /// for a different week than the source, give it that week's dates, drop
+  /// the source's profile overrides (they belong to the source week) and
+  /// rebuild the totals so they follow on from the real previous week.
+  /// Copies of the same week, and non-week rosters, stay exact duplicates.
+  Future<void> _alignCopiedWeekRoster(String sourceName, String newName) async {
+    if (!RegExp(r'^Week\s+\d+', caseSensitive: false).hasMatch(newName)) return;
+    final copied = await RosterStorage.loadRoster(newName);
+    if (copied.isEmpty) return;
+
+    final now = DateTime.now();
+    final source = await RosterStorage.loadRoster(sourceName);
+    final sourceMonday = IsoWeek.rosterMonday(
+        sourceName, source.isNotEmpty ? source.first.rosterStartDate : null, now);
+    final parsed = IsoWeek.parseRosterName(newName);
+    final destWeek = parsed == null ? null : IsoWeek.resolve(parsed, sourceMonday ?? now);
+    if (destWeek == null) return;
+    if (sourceMonday != null && IsoWeek.fromDate(sourceMonday) == destWeek) return;
+
+    for (final e in copied) {
+      e.rosterStartDate = destWeek.monday;
+      e.rosterEndDate = destWeek.sunday;
+      e.customAccumulatedHours = null;
+      e.customHolidayHours = null;
+      HolidayLedger.applyStart(e, HolidayStart.zero);
+    }
+    await RosterStorage.saveRoster(newName, copied);
+    await HolidayRecalculationService.recalculateAllWeeks();
+  }
+
   /// Copy roster with employees only (no shifts)
   Future<void> _copyRosterEmployeesOnly(String sourceRosterName, String newRosterName) async {
-    // Use current week instead of asking user to select
-    final now = DateTime.now();
-    final monday = now.subtract(Duration(days: now.weekday - 1));
-    final sunday = monday.add(const Duration(days: 6));
-    
     // Load the source roster data
     final sourceEmployees = await RosterStorage.loadRoster(sourceRosterName);
-    
-    // Create employees with empty shifts and new dates
+
+    // Dates: the week in the new name if it has one, otherwise this week.
+    final now = DateTime.now();
+    final sourceMonday = IsoWeek.rosterMonday(sourceRosterName,
+        sourceEmployees.isNotEmpty ? sourceEmployees.first.rosterStartDate : null, now);
+    final parsed = IsoWeek.parseRosterName(newRosterName);
+    final destWeek = (parsed != null ? IsoWeek.resolve(parsed, sourceMonday ?? now) : null) ??
+        IsoWeek.fromDate(now);
+    final monday = destWeek.monday;
+    final sunday = destWeek.sunday;
+
+    // Create employees with empty shifts and the source's starting totals.
+    // If this is a week roster for a different week, _alignCopiedWeekRoster
+    // then rebuilds the totals from the real previous week.
     final copiedEmployees = sourceEmployees
         .asMap()
         .entries

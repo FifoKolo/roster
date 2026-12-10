@@ -7,6 +7,7 @@ import '../services/roster_storage.dart';
 import '../services/pdf_service.dart';
 import '../services/time_service.dart';
 import '../utils/iso_week.dart';
+import '../services/holiday_ledger.dart';
 import '../services/orientation_service.dart';
 import '../utils/export_integration_helper.dart';
 import '../widgets/modern_roster_table.dart';
@@ -153,40 +154,33 @@ class _RosterPageState extends State<RosterPage> {
   }
 
   Future<List<Employee>> _fixMissingAccumulatedValues(List<Employee> employees) async {
-    // Check if this is a week-specific roster
-    final weekMatch = RegExp(r'Week\s+(\d+)', caseSensitive: false).firstMatch(widget.rosterName);
-    if (weekMatch == null || employees.isEmpty) {
+    // Fills in starting totals for staff whose totals are completely blank on
+    // this week (e.g. added to the roster after it was created) by following
+    // on from last week, using the same rules as everywhere else
+    // (HolidayLedger). Staff who genuinely start at zero - new starters, or
+    // someone whose holiday balance is used up - aren't blank, so they're
+    // left alone.
+    if (IsoWeek.parseRosterName(widget.rosterName) == null || employees.isEmpty) {
       return employees;
-    }
-
-    final currentWeekNumber = int.tryParse(weekMatch.group(1)!);
-    if (currentWeekNumber == null || currentWeekNumber <= 1) {
-      return employees; // No previous week to check
     }
     final currentStart = employees.first.rosterStartDate;
     if (currentStart == null) {
       return employees;
     }
 
-    // Check if any employee has suspiciously low accumulated values
-    final hasZeroAccumulated = employees.any((emp) =>
-        emp.accumulatedWorkedHours == 0 &&
-        emp.accumulatedTotalHours == 0 &&
-        emp.accumulatedHolidayHours == 0);
+    bool isBlank(Employee e) =>
+        e.accumulatedWorkedHours == 0 &&
+        e.accumulatedTotalHours == 0 &&
+        e.accumulatedHolidayHours == 0 &&
+        e.accumulatedHolidayHoursEarned == 0 &&
+        e.accumulatedHolidayHoursUsed == 0 &&
+        e.customAccumulatedHours == null &&
+        e.customHolidayHours == null;
 
-    // Holiday-only missing scenario: worked/total are present but holiday balance is zero
-    final hasMissingHolidayAccumulated = employees.any((emp) =>
-        emp.accumulatedHolidayHours == 0 &&
-        (emp.accumulatedWorkedHours > 0 ||
-            emp.accumulatedTotalHours > 0 ||
-            emp.accumulatedHolidayHoursEarned > 0 ||
-            emp.accumulatedHolidayHoursUsed > 0));
-
-    if (!hasZeroAccumulated && !hasMissingHolidayAccumulated) {
-      return employees; // Values look fine
+    if (!employees.any(isBlank)) {
+      return employees;
     }
 
-    // Try to load previous week to get accumulated values (avoid waiting on streams)
     try {
       // Find last week's roster by its real dates, so "Week 2 2027" never
       // pulls numbers from last January's "Week 1".
@@ -195,107 +189,35 @@ class _RosterPageState extends State<RosterPage> {
       if (prevWeekName == null) {
         return employees;
       }
-      print('🔍 Attempting previous-week restore from $prevWeekName');
       final prevWeekEmployees = await RosterStorage.loadRoster(prevWeekName);
-      
-      if (prevWeekEmployees.isNotEmpty) {
-        final currentYear = employees.first.rosterStartDate?.year;
-        final prevYear = prevWeekEmployees.first.rosterStartDate?.year;
-        if (currentYear != null && prevYear != null && currentYear != prevYear) {
-          print('⚠️ Skipping restore across year boundary ($prevYear → $currentYear)');
-          return employees;
-        }
+      final previousByKey = {
+        for (final e in prevWeekEmployees) Employee.canonicalStaffKey(e.name): e,
+      };
 
-        print('🔍 Detected missing accumulated values, loaded ${prevWeekEmployees.length} employees from $prevWeekName');
-        
-        // Create a map of previous week's accumulated values
-        final prevAccumulated = <String, Map<String, double>>{};
-        for (final prevEmp in prevWeekEmployees) {
-          prevAccumulated[prevEmp.name] = {
-            'worked': prevEmp.accumulatedWorkedHours,
-            'total': prevEmp.accumulatedTotalHours,
-            'holiday': prevEmp.accumulatedHolidayHours,
-            'holidayUsed': prevEmp.accumulatedHolidayHoursUsed,
-            'holidayEarned': prevEmp.accumulatedHolidayHoursEarned,
-          };
+      bool anyUpdated = false;
+      for (final emp in employees) {
+        if (!isBlank(emp)) continue;
+        final previous = previousByKey[Employee.canonicalStaffKey(emp.name)];
+        if (previous == null) continue; // not on last week's roster: a new starter
+        final start = HolidayLedger.startOfNextWeek(previous, currentStart,
+            previousMonday: IsoWeek.fromDate(currentStart).previous.monday);
+        if (HolidayLedger.applyStart(emp, start)) {
+          anyUpdated = true;
+          print('  ✅ Filled in starting totals for ${emp.name} from $prevWeekName');
         }
-        
-        // Update employees with accumulated values from previous week
-        bool anyUpdated = false;
-        final fixedEmployees = employees.map((emp) {
-          final prevValues = prevAccumulated[emp.name];
-          if (prevValues != null) {
-            var worked = emp.accumulatedWorkedHours;
-            var total = emp.accumulatedTotalHours;
-            var holiday = emp.accumulatedHolidayHours;
-            var holidayUsed = emp.accumulatedHolidayHoursUsed;
-            var holidayEarned = emp.accumulatedHolidayHoursEarned;
-            bool updated = false;
+      }
 
-            if (worked == 0 && (prevValues['worked'] ?? 0) > 0) {
-              worked = prevValues['worked']!;
-              updated = true;
-            }
-            if (total == 0 && (prevValues['total'] ?? 0) > 0) {
-              total = prevValues['total']!;
-              updated = true;
-            }
-            if (holiday == 0 && (prevValues['holiday'] ?? 0) > 0) {
-              holiday = prevValues['holiday']!;
-              updated = true;
-            }
-            if (holidayUsed == 0 && (prevValues['holidayUsed'] ?? 0) > 0) {
-              holidayUsed = prevValues['holidayUsed']!;
-              updated = true;
-            }
-            if (holidayEarned == 0 && (prevValues['holidayEarned'] ?? 0) > 0) {
-              holidayEarned = prevValues['holidayEarned']!;
-              updated = true;
-            }
-
-            if (updated) {
-              anyUpdated = true;
-              print('  ✅ Restored accumulated values for ${emp.name}');
-              return Employee(
-                name: emp.name,
-                sortIndex: emp.sortIndex,
-                shifts: emp.shifts,
-                accumulatedWorkedHours: worked,
-                accumulatedTotalHours: total,
-                accumulatedHolidayHours: holiday,
-                accumulatedHolidayHoursUsed: holidayUsed,
-                accumulatedHolidayHoursEarned: holidayEarned,
-                customAccumulatedHours: emp.customAccumulatedHours,
-                customHolidayHours: emp.customHolidayHours,
-                employeeColor: emp.employeeColor,
-                rosterStartDate: emp.rosterStartDate,
-                rosterEndDate: emp.rosterEndDate,
-                email: emp.email,
-                contractType: emp.contractType,
-                contractPdfPath: emp.contractPdfPath,
-                contractPdfName: emp.contractPdfName,
-                contractPdfBase64: emp.contractPdfBase64,
-                documents: emp.documents,
-              );
-            }
-          }
-          return emp;
-        }).toList();
-        
-        // Save the fixed values back to storage
-        if (anyUpdated) {
-          await RosterStorage.saveRoster(widget.rosterName, fixedEmployees);
-          print('💾 Saved restored accumulated values to ${widget.rosterName}');
-        }
-        
-        return fixedEmployees;
+      if (anyUpdated) {
+        await RosterStorage.saveRoster(widget.rosterName, employees);
+        print('💾 Saved starting totals to ${widget.rosterName}');
       }
     } catch (e) {
-      print('⚠️ Could not restore accumulated values from previous week: $e');
+      print('⚠️ Could not fill in totals from previous week: $e');
     }
 
     return employees;
   }
+
 
   void _updateWeekDatesFromRoster(List<Employee> employees) {
     // Get the week dates from the first employee (all should have the same dates)

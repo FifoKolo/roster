@@ -261,17 +261,16 @@ class PdfService {
                     _buildTableCell(e.totalPaidHours.toStringAsFixed(2), PdfColors.green700, bold: true),
                     _buildTableCell(e.totalMondayToSaturdayPaidHours.toStringAsFixed(2), PdfColors.blue, bold: true),
                     _buildTableCell(e.totalSundayPaidHours.toStringAsFixed(2), PdfColors.purple, bold: true),
-                    // Display cumulative holiday hours used (across all weeks)
-                    _buildTableCell((e.accumulatedHolidayHoursUsed + e.totalHolidayHoursUsed).toStringAsFixed(2), PdfColors.orange, bold: true),
-                    _buildTableCell(((e.customAccumulatedHours ?? e.accumulatedWorkedHours) + e.totalPaidHours).toStringAsFixed(2), PdfColors.cyan, bold: true),
-                    // Remaining Holiday: Total Earned (including custom adjustments) - Total Used
-                    _buildTableCell((((e.accumulatedHolidayHoursEarned + e.holidayHoursEarnedThisWeek) + (e.customHolidayHours ?? 0)) - (e.accumulatedHolidayHoursUsed + e.totalHolidayHoursUsed)).toStringAsFixed(2),
-                      ((((e.accumulatedHolidayHoursEarned + e.holidayHoursEarnedThisWeek) + (e.customHolidayHours ?? 0)) - (e.accumulatedHolidayHoursUsed + e.totalHolidayHoursUsed)) < 0)
-                        ? PdfColors.red
-                        : PdfColors.green700,
+                    // Holiday taken so far this year
+                    _buildTableCell(e.holidayUsedToDate.toStringAsFixed(2), PdfColors.orange, bold: true),
+                    // Hours counted so far this year (same figure as the profile)
+                    _buildTableCell(e.accumulatedHoursToDate.toStringAsFixed(2), PdfColors.cyan, bold: true),
+                    // Remaining holiday balance (same figure as the profile)
+                    _buildTableCell(e.remainingAccumulatedHolidayHours.toStringAsFixed(2),
+                      e.remainingAccumulatedHolidayHours < 0 ? PdfColors.red : PdfColors.green700,
                       bold: true),
-                    // Total Holiday Hrs: Cumulative earned (8% of all paid hours)
-                    _buildTableCell((e.accumulatedHolidayHoursEarned + e.holidayHoursEarnedThisWeek).toStringAsFixed(2), PdfColors.cyan, bold: true),
+                    // Holiday earned so far this year
+                    _buildTableCell(e.holidayEarnedToDate.toStringAsFixed(2), PdfColors.cyan, bold: true),
                   ],
                 ),
               // Totals row
@@ -285,20 +284,19 @@ class PdfService {
                   _buildTableCell(employees.fold(0.0, (sum, e) => sum + e.totalPaidHours).toStringAsFixed(2), PdfColors.green700, bold: true),
                   _buildTableCell(employees.fold(0.0, (sum, e) => sum + e.totalMondayToSaturdayPaidHours).toStringAsFixed(2), PdfColors.blue, bold: true),
                   _buildTableCell(employees.fold(0.0, (sum, e) => sum + e.totalSundayPaidHours).toStringAsFixed(2), PdfColors.purple, bold: true),
-                  // Display cumulative total of holiday hours used (across all weeks)
-                  _buildTableCell(employees.fold(0.0, (sum, e) => sum + e.accumulatedHolidayHoursUsed + e.totalHolidayHoursUsed).toStringAsFixed(2), PdfColors.orange, bold: true),
-                  _buildTableCell(employees.fold(0.0, (sum, e) => sum + ((e.customAccumulatedHours ?? e.accumulatedWorkedHours) + e.totalPaidHours)).toStringAsFixed(2), PdfColors.cyan, bold: true),
+                  _buildTableCell(employees.fold(0.0, (sum, e) => sum + e.holidayUsedToDate).toStringAsFixed(2), PdfColors.orange, bold: true),
+                  _buildTableCell(employees.fold(0.0, (sum, e) => sum + e.accumulatedHoursToDate).toStringAsFixed(2), PdfColors.cyan, bold: true),
                         // Remaining Holiday Total: Total Earned - Total Used
                         _buildTableCell(
                           employees
-                            .fold(0.0, (sum, e) => sum + (((e.accumulatedHolidayHoursEarned + e.holidayHoursEarnedThisWeek) + (e.customHolidayHours ?? 0)) - (e.accumulatedHolidayHoursUsed + e.totalHolidayHoursUsed)))
+                            .fold(0.0, (sum, e) => sum + e.remainingAccumulatedHolidayHours)
                             .toStringAsFixed(2),
                           PdfColors.green700,
                           bold: true),
                         // Total Holiday Hrs: Total Earned across all weeks
                         _buildTableCell(
                           employees
-                            .fold(0.0, (sum, e) => sum + (e.accumulatedHolidayHoursEarned + e.holidayHoursEarnedThisWeek))
+                            .fold(0.0, (sum, e) => sum + e.holidayEarnedToDate)
                             .toStringAsFixed(2),
                           PdfColors.cyan,
                           bold: true),

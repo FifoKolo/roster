@@ -62,6 +62,11 @@ class RosterStorage {
   static bool _useCloud = false;
   static String? _uid;
 
+  /// Identifies whose rosters are being used on this device: the signed-in
+  /// account, or this device's local (signed-out) rosters. Used to remember
+  /// one-time data clean-ups per set of rosters.
+  static String get dataOwnerKey => (_useCloud && _uid != null) ? 'cloud_$_uid' : 'local';
+
   // Local stream controllers (live updates in local mode)
   static final _namesCtrl = StreamController<List<String>>.broadcast();
   static final Map<String, StreamController<List<Employee>>> _rosterCtrls = {};
@@ -725,68 +730,58 @@ class RosterStorage {
     // }
   }
 
-  /// Apply custom values to an employee across all future weeks
-  /// Returns the count of rosters updated
+  /// After an override is entered for an employee on one week, clears that
+  /// employee's old overrides on every LATER week so their totals follow on
+  /// from the new value. (Copying the same value onto every later week would
+  /// freeze their totals, or add the holiday adjustment again each week.)
+  /// The holiday recalculation then rebuilds the later weeks.
+  ///
+  /// [customAccumulatedHours] / [customHolidayHours]: pass the value that was
+  /// just set (non-null) to clear that kind of override on later weeks.
+  /// Returns the count of rosters updated.
   static Future<int> applyCustomValuesForward({
     required String employeeName,
     required double? customAccumulatedHours,
     required double? customHolidayHours,
     DateTime? fromDate,
   }) async {
-    print('🔍 applyCustomValuesForward: $employeeName from $fromDate');
-    
+    print('🔍 applyCustomValuesForward: $employeeName after $fromDate');
+
     try {
-      // Get all roster names
-      final rosterNames = await _loadLocalRosterNames();
-      print('📋 Found ${rosterNames.length} rosters');
-      
+      final rosterNames = await getRosterNamesOnce();
+      final reference = IsoWeek.dateOnly(fromDate ?? DateTime.now());
+      final key = Employee.canonicalStaffKey(employeeName);
       int updatedCount = 0;
-      final now = DateTime.now();
-      final referenceDate = fromDate ?? now;
-      
+
       for (final rosterName in rosterNames) {
-        // Parse week number from roster name (e.g., "Week 5")
-        final match = RegExp(r'^Week (\d+)').firstMatch(rosterName);
-        if (match == null) continue; // Skip non-week rosters
-        
-        final weekNum = int.parse(match.group(1)!);
-        
-        // Date of this week: use the year in the name ("Week 5 2027") when
-        // there is one, otherwise assume the current year as before.
-        final parsedYear = IsoWeek.parseRosterName(rosterName)?.year;
-        final estimatedDate = IsoWeek.mondayOf(parsedYear ?? now.year, weekNum);
-        
-        // Check if this week is after the reference date (in same or future year)
-        if (estimatedDate.isBefore(referenceDate)) {
-          print('⏭️  Skipping Week $weekNum (in past)');
-          continue;
-        }
-        
-        // Load roster
-        final employees = await _loadLocalRoster(rosterName);
-        
-        // Find and update the employee
+        if (IsoWeek.parseRosterName(rosterName) == null) continue; // week rosters only
+
+        final employees = await loadRoster(rosterName);
+        if (employees.isEmpty) continue;
+        final monday = IsoWeek.rosterMonday(
+            rosterName, employees.first.rosterStartDate, DateTime.now());
+        if (monday == null || !monday.isAfter(reference)) continue;
+
         bool updated = false;
         for (final emp in employees) {
-          if (emp.name.toLowerCase() == employeeName.toLowerCase()) {
-            print('✏️  Updating $employeeName in $rosterName');
-            emp.customAccumulatedHours = customAccumulatedHours;
-            // Store custom holiday hours as additive (do not overwrite accumulated)
-            if (customHolidayHours != null) {
-              emp.customHolidayHours = customHolidayHours;
-            }
+          if (Employee.canonicalStaffKey(emp.name) != key) continue;
+          if (customAccumulatedHours != null && emp.customAccumulatedHours != null) {
+            emp.customAccumulatedHours = null;
             updated = true;
-            break;
+          }
+          if (customHolidayHours != null && emp.customHolidayHours != null) {
+            emp.customHolidayHours = null;
+            updated = true;
           }
         }
-        
+
         if (updated) {
-          await _saveLocalRoster(rosterName, employees);
+          await saveRoster(rosterName, employees);
           updatedCount++;
-          print('✅ Saved $rosterName');
+          print('✅ Cleared old overrides in $rosterName');
         }
       }
-      
+
       print('🎉 applyCustomValuesForward: updated $updatedCount rosters');
       return updatedCount;
     } catch (e) {

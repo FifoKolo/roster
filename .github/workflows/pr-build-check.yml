@@ -1,0 +1,26 @@
+name: Build check
+
+# Builds the app for every pull request, so code that doesn't compile is
+# caught before it's merged (merging to main deploys to Firebase).
+on:
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Build web (release)
+        run: flutter build web --release
