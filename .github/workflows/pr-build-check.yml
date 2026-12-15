@@ -1,7 +1,7 @@
 name: Build check
 
-# Builds the app for every pull request, so code that doesn't compile is
-# caught before it's merged (merging to main deploys to Firebase).
+# Runs the holiday-hours tests and builds the app for every pull request, so
+# broken code is caught before it's merged (merging to main deploys to Firebase).
 on:
   pull_request:
     branches: [ main ]
@@ -21,6 +21,9 @@ jobs:
 
       - name: Flutter pub get
         run: flutter pub get
+
+      - name: Holiday hours tests
+        run: flutter test test/holiday_hours_test.dart
 
       - name: Build web (release)
         run: flutter build web --release
