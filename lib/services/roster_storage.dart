@@ -121,8 +121,14 @@ class RosterStorage {
     });
   }
 
-  /// Push all local rosters to cloud after a user signs in.
-  static Future<void> syncLocalToCloud({bool overwriteCloud = true}) async {
+  /// After signing in, uploads rosters that exist only on this device (made
+  /// while using the app without an account).
+  ///
+  /// Rosters the account already has are left alone: this device also keeps
+  /// a backup copy of every roster it has opened, and those copies can be
+  /// weeks old. Uploading them used to overwrite newer shifts and holidays
+  /// entered on other devices.
+  static Future<void> syncLocalToCloud({bool overwriteCloud = false}) async {
     if (!_useCloud || _uid == null) {
       print('ℹ️ syncLocalToCloud skipped: not in cloud mode');
       return;
@@ -131,20 +137,33 @@ class RosterStorage {
     // Rebuild the roster name list from any stored roster_* keys so nothing is missed
     await recoverRosterNamesIfMissing();
 
-    final names = await _loadLocalRosterNames();
-    print('🔄 Syncing ${names.length} local roster(s) to cloud...');
+    final Set<String> cloudNames;
+    try {
+      cloudNames = (await _cloud.watchRosterNames().first.timeout(const Duration(seconds: 20)))
+          .map((n) => n.toLowerCase())
+          .toSet();
+    } catch (e) {
+      // Without the account's list we can't tell what's new; upload nothing.
+      print('⚠️ syncLocalToCloud skipped: could not load the account\'s rosters ($e)');
+      return;
+    }
 
-    for (final rosterName in names) {
+    final names = await _loadLocalRosterNames();
+    final toUpload = names
+        .where((n) => overwriteCloud || !cloudNames.contains(n.toLowerCase()))
+        .toList();
+    print('🔄 Uploading ${toUpload.length} of ${names.length} local roster(s) to the account...');
+
+    for (final rosterName in toUpload) {
       try {
         final employees = await _loadLocalRoster(rosterName);
         await _cloud.createRoster(rosterName);
-
-        if (overwriteCloud || employees.isNotEmpty) {
+        if (employees.isNotEmpty) {
           await _cloud.saveRoster(rosterName, employees);
-          print('✅ Synced "$rosterName" (${employees.length} employees)');
         }
+        print('✅ Uploaded "$rosterName" (${employees.length} employees)');
       } catch (e) {
-        print('⚠️ Failed to sync "$rosterName" to cloud: $e');
+        print('⚠️ Failed to upload "$rosterName": $e');
       }
     }
   }
