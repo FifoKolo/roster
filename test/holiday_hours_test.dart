@@ -282,6 +282,29 @@ void main() {
     });
   });
 
+  group('Roster list without an account', () {
+    test('a screen that starts listening later still gets the list', () async {
+      await RosterStorage.createRoster('Week 1 2027', [_ana(const IsoWeek(2027, 1))]);
+      await RosterStorage.watchRosterNames().first.timeout(const Duration(seconds: 5));
+      // A second listener (e.g. the list after a reload) must not wait forever.
+      final names = await RosterStorage.watchRosterNames().first
+          .timeout(const Duration(seconds: 5));
+      expect(names, contains('Week 1 2027'));
+    });
+
+    test('recovering the list never adds a phantom "names" roster', () async {
+      SharedPreferences.setMockInitialValues({
+        'roster_names': ['Week 1 2027', 'names'],
+        'roster_Week 1 2027': '[]',
+        'roster_Week 2 2027': '[]',
+      });
+      await RosterStorage.recoverRosterNamesIfMissing();
+      final names = await RosterStorage.getRosterNamesOnce();
+      expect(names, containsAll(['Week 1 2027', 'Week 2 2027']));
+      expect(names, isNot(contains('names')));
+    });
+  });
+
   group('Weeks and bank holidays', () {
     test('Week 52 2026 -> Week 53 2026 -> Week 1 2027', () {
       expect(const IsoWeek(2026, 52).next, const IsoWeek(2026, 53));

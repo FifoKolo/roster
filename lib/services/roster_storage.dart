@@ -78,26 +78,35 @@ class RosterStorage {
   static Future<int> recoverRosterNamesIfMissing() async {
     final prefs = await SharedPreferences.getInstance();
 
+    // Keys that start with "roster_" but aren't rosters. Older versions
+    // treated "roster_names" (the list itself) as a roster called "names".
+    const notRosters = {'roster_names', 'roster_staff_data_v1'};
+    final phantomNames = notRosters.map((k) => k.substring('roster_'.length)).toSet();
+
     final saved = prefs.getStringList('roster_names') ?? <String>[];
     final keys = prefs.getKeys();
     final derived = keys
-        .where((k) => k.startsWith('roster_'))
+        .where((k) => k.startsWith('roster_') && !notRosters.contains(k))
+        .where((k) => prefs.get(k) is String) // roster data is stored as text
         .map((k) => k.substring('roster_'.length))
         .where((n) => n.isNotEmpty)
         .toSet();
 
-    // Merge saved + derived while preserving the existing order
-    final merged = List<String>.from(saved);
+    // Merge saved + derived while preserving the existing order, dropping
+    // phantom entries added by older versions.
+    final merged = saved.where((n) => !phantomNames.contains(n)).toList();
+    final removed = saved.length - merged.length;
     for (final name in derived) {
       if (!merged.contains(name)) {
         merged.add(name);
       }
     }
-    final added = merged.length - saved.length;
+    final added = merged.length - (saved.length - removed);
 
-    if (added > 0) {
+    if (added > 0 || removed > 0) {
       await _saveLocalRosterNames(merged);
-      print('✅ Recovered $added roster(s) from stored data');
+      if (added > 0) print('✅ Recovered $added roster(s) from stored data');
+      if (removed > 0) print('🧹 Removed $removed phantom roster name(s)');
     }
 
     return added;
@@ -195,7 +204,16 @@ class RosterStorage {
     }
 
     _seedNamesOnce();
-    return _namesCtrl.stream.map((names) => _sortRosterNames(names));
+    // Start every listener with the current list, then follow updates. The
+    // controller only sends updates, so a screen that started listening after
+    // the first one (e.g. the roster list after a page reload) used to see
+    // "No rosters yet" even though the rosters were saved.
+    return _localNamesThenUpdates().map((names) => _sortRosterNames(names));
+  }
+
+  static Stream<List<String>> _localNamesThenUpdates() async* {
+    yield await _loadLocalRosterNames();
+    yield* _namesCtrl.stream;
   }
 
   static Future<List<String>> _loadLocalRosterNames() async {
