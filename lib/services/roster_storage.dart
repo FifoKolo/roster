@@ -78,26 +78,35 @@ class RosterStorage {
   static Future<int> recoverRosterNamesIfMissing() async {
     final prefs = await SharedPreferences.getInstance();
 
+    // Keys that start with "roster_" but aren't rosters. Older versions
+    // treated "roster_names" (the list itself) as a roster called "names".
+    const notRosters = {'roster_names', 'roster_staff_data_v1'};
+    final phantomNames = notRosters.map((k) => k.substring('roster_'.length)).toSet();
+
     final saved = prefs.getStringList('roster_names') ?? <String>[];
     final keys = prefs.getKeys();
     final derived = keys
-        .where((k) => k.startsWith('roster_'))
+        .where((k) => k.startsWith('roster_') && !notRosters.contains(k))
+        .where((k) => prefs.get(k) is String) // roster data is stored as text
         .map((k) => k.substring('roster_'.length))
         .where((n) => n.isNotEmpty)
         .toSet();
 
-    // Merge saved + derived while preserving the existing order
-    final merged = List<String>.from(saved);
+    // Merge saved + derived while preserving the existing order, dropping
+    // phantom entries added by older versions.
+    final merged = saved.where((n) => !phantomNames.contains(n)).toList();
+    final removed = saved.length - merged.length;
     for (final name in derived) {
       if (!merged.contains(name)) {
         merged.add(name);
       }
     }
-    final added = merged.length - saved.length;
+    final added = merged.length - (saved.length - removed);
 
-    if (added > 0) {
+    if (added > 0 || removed > 0) {
       await _saveLocalRosterNames(merged);
-      print('✅ Recovered $added roster(s) from stored data');
+      if (added > 0) print('✅ Recovered $added roster(s) from stored data');
+      if (removed > 0) print('🧹 Removed $removed phantom roster name(s)');
     }
 
     return added;
@@ -112,8 +121,14 @@ class RosterStorage {
     });
   }
 
-  /// Push all local rosters to cloud after a user signs in.
-  static Future<void> syncLocalToCloud({bool overwriteCloud = true}) async {
+  /// After signing in, uploads rosters that exist only on this device (made
+  /// while using the app without an account).
+  ///
+  /// Rosters the account already has are left alone: this device also keeps
+  /// a backup copy of every roster it has opened, and those copies can be
+  /// weeks old. Uploading them used to overwrite newer shifts and holidays
+  /// entered on other devices.
+  static Future<void> syncLocalToCloud({bool overwriteCloud = false}) async {
     if (!_useCloud || _uid == null) {
       print('ℹ️ syncLocalToCloud skipped: not in cloud mode');
       return;
@@ -122,20 +137,33 @@ class RosterStorage {
     // Rebuild the roster name list from any stored roster_* keys so nothing is missed
     await recoverRosterNamesIfMissing();
 
-    final names = await _loadLocalRosterNames();
-    print('🔄 Syncing ${names.length} local roster(s) to cloud...');
+    final Set<String> cloudNames;
+    try {
+      cloudNames = (await _cloud.watchRosterNames().first.timeout(const Duration(seconds: 20)))
+          .map((n) => n.toLowerCase())
+          .toSet();
+    } catch (e) {
+      // Without the account's list we can't tell what's new; upload nothing.
+      print('⚠️ syncLocalToCloud skipped: could not load the account\'s rosters ($e)');
+      return;
+    }
 
-    for (final rosterName in names) {
+    final names = await _loadLocalRosterNames();
+    final toUpload = names
+        .where((n) => overwriteCloud || !cloudNames.contains(n.toLowerCase()))
+        .toList();
+    print('🔄 Uploading ${toUpload.length} of ${names.length} local roster(s) to the account...');
+
+    for (final rosterName in toUpload) {
       try {
         final employees = await _loadLocalRoster(rosterName);
         await _cloud.createRoster(rosterName);
-
-        if (overwriteCloud || employees.isNotEmpty) {
+        if (employees.isNotEmpty) {
           await _cloud.saveRoster(rosterName, employees);
-          print('✅ Synced "$rosterName" (${employees.length} employees)');
         }
+        print('✅ Uploaded "$rosterName" (${employees.length} employees)');
       } catch (e) {
-        print('⚠️ Failed to sync "$rosterName" to cloud: $e');
+        print('⚠️ Failed to upload "$rosterName": $e');
       }
     }
   }
@@ -195,7 +223,16 @@ class RosterStorage {
     }
 
     _seedNamesOnce();
-    return _namesCtrl.stream.map((names) => _sortRosterNames(names));
+    // Start every listener with the current list, then follow updates. The
+    // controller only sends updates, so a screen that started listening after
+    // the first one (e.g. the roster list after a page reload) used to see
+    // "No rosters yet" even though the rosters were saved.
+    return _localNamesThenUpdates().map((names) => _sortRosterNames(names));
+  }
+
+  static Stream<List<String>> _localNamesThenUpdates() async* {
+    yield await _loadLocalRosterNames();
+    yield* _namesCtrl.stream;
   }
 
   static Future<List<String>> _loadLocalRosterNames() async {
@@ -238,6 +275,26 @@ class RosterStorage {
       if (start != null && IsoWeek.fromDate(start) == target) return legacy;
     }
     return null;
+  }
+
+  /// Roster names for jobs that rewrite every roster (the holiday
+  /// recalculation). When signed in, only the account's own list will do: a
+  /// slow or failed lookup returns null instead of falling back to this
+  /// device's local copy, which may be out of date. Signed out: local list.
+  static Future<List<String>?> getRosterNamesForRewrite({
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    if (_useCloud && _uid != null) {
+      try {
+        final names = await _cloud.watchRosterNames().first.timeout(timeout);
+        return List<String>.from(names);
+      } catch (e) {
+        print('⚠️ Could not load the account\'s roster list: $e');
+        return null;
+      }
+    }
+    _seedNamesOnce();
+    return List<String>.from(await _loadLocalRosterNames());
   }
 
   /// Get roster names once with cloud + local fallback. Avoids hanging on a
