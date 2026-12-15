@@ -431,9 +431,17 @@ class Employee {
 
   static const double holidayAccrualRate = 0.08;
 
-  /// Hours that earn holiday this week: paid hours worked plus annual leave
-  /// taken (under Irish law, time on annual leave counts as hours worked).
-  double get hoursCountedForHoliday => totalPaidHours + totalHolidayHoursUsed;
+  /// Whether days on annual leave earn holiday like worked hours do.
+  /// Off: only shifts actually worked earn holiday (the business's choice).
+  /// Note: section 22(2) of the Organisation of Working Time Act 1997 treats
+  /// time off for annual leave or a public holiday as time worked; set this
+  /// to true to follow that.
+  static const bool leaveCountsAsWorked = false;
+
+  /// Hours that earn holiday this week: paid hours worked (plus annual leave
+  /// taken, if [leaveCountsAsWorked] is on).
+  double get hoursCountedForHoliday =>
+      totalPaidHours + (leaveCountsAsWorked ? totalHolidayHoursUsed : 0.0);
 
   /// Holiday hours earned this week (8% of the hours above).
   double get holidayHoursEarnedThisWeek => hoursCountedForHoliday * holidayAccrualRate;

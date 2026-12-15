@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/employee_document.dart';
 import '../models/employee_model.dart';
 import '../utils/iso_week.dart';
+import 'holiday_recalculation_service.dart';
 import 'firestore_service.dart';
 
 /// Represents a roster that has been moved to trash
@@ -571,7 +572,8 @@ class RosterStorage {
         if (cloud.isNotEmpty) {
           cloud.sort((a, b) => a.sortIndex.compareTo(b.sortIndex));
           if (Employee.repairRosterRowOrder(cloud, rosterName: rosterName)) {
-            unawaited(saveRoster(rosterName, cloud));
+            // Row order only; holiday totals don't change.
+            unawaited(saveRoster(rosterName, cloud, updateFollowingWeeks: false));
           }
           return cloud;
         }
@@ -582,8 +584,29 @@ class RosterStorage {
     return _loadLocalRoster(rosterName);
   }
 
-  /// Save roster data (cloud or local)
-  static Future<void> saveRoster(String rosterName, List<Employee> employees) async {
+  /// Loads a roster for a job that writes it back (the holiday
+  /// recalculation). Signed in, only the account's copy is used: a failed
+  /// read comes back empty (and is skipped) instead of falling back to this
+  /// device's local backup, which may be out of date and would then
+  /// overwrite the account's copy.
+  static Future<List<Employee>> loadRosterForRewrite(String rosterName) async {
+    if (_useCloud && _uid != null) {
+      final cloud = await _cloud.loadRoster(rosterName);
+      cloud.sort((a, b) => a.sortIndex.compareTo(b.sortIndex));
+      return cloud;
+    }
+    return _loadLocalRoster(rosterName);
+  }
+
+  /// Saves a roster (cloud or local). Saving a week roster also brings the holiday totals of
+  /// the weeks after it up to date in the background, so e.g. leave booked in
+  /// Week 53 shows up in Week 1 straight away. The holiday recalculation
+  /// passes [updateFollowingWeeks] false for its own saves.
+  static Future<void> saveRoster(
+    String rosterName,
+    List<Employee> employees, {
+    bool updateFollowingWeeks = true,
+  }) async {
     print('🔍 saveRoster called for: $rosterName with ${employees.length} employees');
     for (final emp in employees) {
       print('  - Employee: ${emp.name} with ${emp.shifts.length} shifts');
@@ -635,6 +658,12 @@ class RosterStorage {
       print('✅ Stream updated successfully');
     } else {
       print('⚠️ No stream controller available for $rosterName');
+    }
+
+    // Saved: now bring the following weeks' holiday totals up to date.
+    if (updateFollowingWeeks &&
+        RegExp(r'^Week\s+\d+', caseSensitive: false).hasMatch(rosterName)) {
+      HolidayRecalculationService.scheduleUpdate();
     }
   }
 

@@ -694,7 +694,7 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
           ),
           const SizedBox(height: 4),
           Text(
-            'Before this week: ${base.toStringAsFixed(2)} hrs • This week: ${thisWeek.toStringAsFixed(2)} hrs (paid hours + holiday taken)',
+            'Before this week: ${base.toStringAsFixed(2)} hrs • This week: ${thisWeek.toStringAsFixed(2)} paid hrs',
             style: TextStyle(fontSize: isMobile ? 12 : 13, color: Colors.blueGrey[600]),
           ),
         ],
