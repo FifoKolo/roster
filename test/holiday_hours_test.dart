@@ -43,15 +43,10 @@ Map<String, Shift> _shiftsFor(IsoWeek w) {
   return {for (final d in _days) d: _shift(9, 0, 16, 0)};
 }
 
-List<IsoWeek> _weeks() {
-  final weeks = <IsoWeek>[];
-  var w = const IsoWeek(2026, 1);
-  while (w != const IsoWeek(2027, 4)) {
-    weeks.add(w);
-    w = w.next;
-  }
-  return weeks;
-}
+List<IsoWeek> _weeks() => [
+      for (var w = 1; w <= 53; w++) IsoWeek(2026, w),
+      for (var w = 1; w <= 3; w++) IsoWeek(2027, w),
+    ];
 
 Employee _ana(IsoWeek w) => Employee(
       name: 'Ana',
@@ -98,9 +93,12 @@ Future<void> _saveAllWeeks({double garbage = 0}) async {
 Future<Employee> _load(IsoWeek w) async =>
     (await RosterStorage.loadRoster(w.rosterName)).single;
 
-Future<Map<String, dynamic>> _recalculate() => HolidayRecalculationService
-    .recalculateAllWeeks()
-    .timeout(const Duration(seconds: 20));
+Future<Map<String, dynamic>> _recalculate() async {
+  final result = await HolidayRecalculationService.recalculateAllWeeks()
+      .timeout(const Duration(seconds: 20));
+  expect(result['success'], true, reason: '${result['message']}');
+  return result;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

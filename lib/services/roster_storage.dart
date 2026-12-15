@@ -258,6 +258,26 @@ class RosterStorage {
     return null;
   }
 
+  /// Roster names for jobs that rewrite every roster (the holiday
+  /// recalculation). When signed in, only the account's own list will do: a
+  /// slow or failed lookup returns null instead of falling back to this
+  /// device's local copy, which may be out of date. Signed out: local list.
+  static Future<List<String>?> getRosterNamesForRewrite({
+    Duration timeout = const Duration(seconds: 20),
+  }) async {
+    if (_useCloud && _uid != null) {
+      try {
+        final names = await _cloud.watchRosterNames().first.timeout(timeout);
+        return List<String>.from(names);
+      } catch (e) {
+        print('⚠️ Could not load the account\'s roster list: $e');
+        return null;
+      }
+    }
+    _seedNamesOnce();
+    return List<String>.from(await _loadLocalRosterNames());
+  }
+
   /// Get roster names once with cloud + local fallback. Avoids hanging on a
   /// cloud stream that never emits by timing out and returning local names.
   static Future<List<String>> getRosterNamesOnce({

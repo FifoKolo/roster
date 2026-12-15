@@ -28,10 +28,16 @@ class HolidayRecalculationService {
       // Recover roster list in case names were cleared but data still exists
       await RosterStorage.recoverRosterNamesIfMissing();
 
-      // getRosterNamesOnce, not watchRosterNames().first: without an account
-      // that stream only sends the list once, so a second recalculation in
-      // the same session (e.g. "Update later weeks") would wait forever.
-      final allRosters = await RosterStorage.getRosterNamesOnce();
+      // Signed in: the account's own list only. If it can't be loaded, stop
+      // without writing anything rather than work from an out-of-date copy.
+      final allRosters = await RosterStorage.getRosterNamesForRewrite();
+      if (allRosters == null) {
+        return {
+          'success': false,
+          'message': 'Could not load the roster list - nothing was changed',
+          'weeksProcessed': 0,
+        };
+      }
       final weekRosters = allRosters
           .where((name) => RegExp(r'^Week\s+\d+', caseSensitive: false).hasMatch(name))
           .toList();
