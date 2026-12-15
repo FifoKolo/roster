@@ -32,12 +32,19 @@ class HolidayRecalculationService {
   /// Finishes any scheduled or running update. Called before a roster is
   /// opened, so it always shows totals that include the latest changes.
   static Future<void> flushPendingUpdates() async {
-    if (_pendingUpdate != null) {
-      _pendingUpdate!.cancel();
-      _pendingUpdate = null;
-      await recalculateAllWeeks();
-    } else if (_running != null) {
-      await (_followUp?.future ?? _running!);
+    // Saves still being written schedule their update when they finish.
+    await RosterStorage.waitForSaves();
+    // Keep going until nothing is scheduled or running (a save during a pass
+    // can schedule another).
+    while (_pendingUpdate != null || _running != null) {
+      if (_pendingUpdate != null) {
+        _pendingUpdate!.cancel();
+        _pendingUpdate = null;
+        await recalculateAllWeeks();
+      } else {
+        await (_followUp?.future ?? _running!);
+      }
+      await RosterStorage.waitForSaves();
     }
   }
 
@@ -74,6 +81,10 @@ class HolidayRecalculationService {
     print('🔄 Starting holiday recalculation for all weeks...');
 
     try {
+      // The pass belongs to whoever's rosters were open when it started; if
+      // that changes (sign-out, another account) it stops writing.
+      final owner = RosterStorage.dataOwnerKey;
+
       // Recover roster list in case names were cleared but data still exists
       await RosterStorage.recoverRosterNamesIfMissing();
 
@@ -135,9 +146,13 @@ class HolidayRecalculationService {
 
         final changed = <Employee>[];
         final overridesCleared = <String>{};
+        final seenThisWeek = <String>{};
 
         for (final employee in employees) {
           final key = Employee.canonicalStaffKey(employee.name);
+          // Older data can hold the same person twice (e.g. "1. Ana" and
+          // "Ana"); count each person once per week.
+          if (!seenThisWeek.add(key)) continue;
           bool rowChanged = false;
 
           if (runLegacyCleanup && HolidayLedger.clearLegacyAutomaticValues(employee)) {
@@ -162,7 +177,7 @@ class HolidayRecalculationService {
 
         if (changed.isNotEmpty) {
           await RosterStorage.saveHolidayTotals(rosterName, changed,
-              overridesCleared: overridesCleared);
+              overridesCleared: overridesCleared, expectedOwner: owner);
           weeksSaved++;
           print('  ✅ $rosterName updated');
         }

@@ -599,11 +599,19 @@ class RosterStorage {
   /// their profile overrides, for names in [overridesCleared]) into a roster.
   /// Shifts and other details aren't touched, so edits saved meanwhile -
   /// on this device or another - are kept.
+  ///
+  /// [expectedOwner] (a [dataOwnerKey] value) guards against writing one
+  /// account's totals into another's rosters after a sign-out or account
+  /// switch: if it no longer matches, this throws and writes nothing.
   static Future<void> saveHolidayTotals(
     String rosterName,
     List<Employee> changed, {
     Set<String> overridesCleared = const {},
+    String? expectedOwner,
   }) async {
+    if (expectedOwner != null && expectedOwner != dataOwnerKey) {
+      throw StateError('Signed-in account changed; holiday update stopped');
+    }
     if (changed.isEmpty) return;
     Map<String, dynamic> fieldsOf(Employee e) => {
           'accumulatedWorkedHours': e.accumulatedWorkedHours,
@@ -628,6 +636,7 @@ class RosterStorage {
     // Signed out: merge into a fresh copy of the local roster.
     final byName = {for (final e in changed) e.name: e};
     final fresh = await _loadLocalRoster(rosterName);
+    if (fresh.isEmpty) return; // deleted meanwhile: don't bring it back
     for (final f in fresh) {
       final src = byName[f.name];
       if (src == null) continue;
@@ -652,6 +661,35 @@ class RosterStorage {
     String rosterName,
     List<Employee> employees, {
     bool updateFollowingWeeks = true,
+  }) async {
+    final save = _saveRosterNow(rosterName, employees,
+        updateFollowingWeeks: updateFollowingWeeks);
+    _savesInFlight.add(save);
+    try {
+      await save;
+    } finally {
+      _savesInFlight.remove(save);
+    }
+  }
+
+  static final Set<Future<void>> _savesInFlight = {};
+
+  /// Waits for roster saves that are still being written (some screens
+  /// don't wait for their saves), e.g. before opening another week.
+  static Future<void> waitForSaves() async {
+    while (_savesInFlight.isNotEmpty) {
+      try {
+        await Future.wait(_savesInFlight.toList());
+      } catch (_) {
+        // A failed save is reported where it was started.
+      }
+    }
+  }
+
+  static Future<void> _saveRosterNow(
+    String rosterName,
+    List<Employee> employees, {
+    required bool updateFollowingWeeks,
   }) async {
     print('🔍 saveRoster called for: $rosterName with ${employees.length} employees');
     for (final emp in employees) {
