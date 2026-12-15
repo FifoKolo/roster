@@ -584,18 +584,64 @@ class RosterStorage {
     return _loadLocalRoster(rosterName);
   }
 
-  /// Loads a roster for a job that writes it back (the holiday
-  /// recalculation). Signed in, only the account's copy is used: a failed
-  /// read comes back empty (and is skipped) instead of falling back to this
-  /// device's local backup, which may be out of date and would then
-  /// overwrite the account's copy.
+  /// Loads a roster for the holiday recalculation, which writes results
+  /// back. Signed in, only the account's copy is used, and a failed read
+  /// throws: it's never replaced by this device's backup copy (which may be
+  /// out of date) or mistaken for an empty roster.
   static Future<List<Employee>> loadRosterForRewrite(String rosterName) async {
     if (_useCloud && _uid != null) {
-      final cloud = await _cloud.loadRoster(rosterName);
-      cloud.sort((a, b) => a.sortIndex.compareTo(b.sortIndex));
-      return cloud;
+      return _cloud.loadRosterStrict(rosterName);
     }
     return _loadLocalRoster(rosterName);
+  }
+
+  /// Writes only the holiday starting totals of [changed] employees (and
+  /// their profile overrides, for names in [overridesCleared]) into a roster.
+  /// Shifts and other details aren't touched, so edits saved meanwhile -
+  /// on this device or another - are kept.
+  static Future<void> saveHolidayTotals(
+    String rosterName,
+    List<Employee> changed, {
+    Set<String> overridesCleared = const {},
+  }) async {
+    if (changed.isEmpty) return;
+    Map<String, dynamic> fieldsOf(Employee e) => {
+          'accumulatedWorkedHours': e.accumulatedWorkedHours,
+          'accumulatedTotalHours': e.accumulatedTotalHours,
+          'accumulatedHolidayHours': e.accumulatedHolidayHours,
+          'accumulatedHolidayHoursUsed': e.accumulatedHolidayHoursUsed,
+          'accumulatedHolidayHoursEarned': e.accumulatedHolidayHoursEarned,
+          if (overridesCleared.contains(e.name)) ...{
+            'customAccumulatedHours': e.customAccumulatedHours,
+            'customHolidayHours': e.customHolidayHours,
+          },
+        };
+
+    if (_useCloud && _uid != null) {
+      await _cloud.updateEmployeeFields(
+        rosterName,
+        {for (final e in changed) e.name: fieldsOf(e)},
+      );
+      return;
+    }
+
+    // Signed out: merge into a fresh copy of the local roster.
+    final byName = {for (final e in changed) e.name: e};
+    final fresh = await _loadLocalRoster(rosterName);
+    for (final f in fresh) {
+      final src = byName[f.name];
+      if (src == null) continue;
+      f.accumulatedWorkedHours = src.accumulatedWorkedHours;
+      f.accumulatedTotalHours = src.accumulatedTotalHours;
+      f.accumulatedHolidayHours = src.accumulatedHolidayHours;
+      f.accumulatedHolidayHoursUsed = src.accumulatedHolidayHoursUsed;
+      f.accumulatedHolidayHoursEarned = src.accumulatedHolidayHoursEarned;
+      if (overridesCleared.contains(f.name)) {
+        f.customAccumulatedHours = src.customAccumulatedHours;
+        f.customHolidayHours = src.customHolidayHours;
+      }
+    }
+    await saveRoster(rosterName, fresh, updateFollowingWeeks: false);
   }
 
   /// Saves a roster (cloud or local). Saving a week roster also brings the holiday totals of

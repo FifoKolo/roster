@@ -12,8 +12,10 @@ class HolidayRecalculationService {
   static String get _legacyCleanupKey =>
       'holidayLedgerLegacyCleanup_v1_${RosterStorage.dataOwnerKey}';
 
-  // Runs happen one at a time, in order.
-  static Future<Map<String, dynamic>> _queue = Future.value(<String, dynamic>{});
+  // One pass at a time. Requests made while a pass is running are merged
+  // into a single follow-up pass.
+  static Future<Map<String, dynamic>>? _running;
+  static Completer<Map<String, dynamic>>? _followUp;
   static Timer? _pendingUpdate;
   static const Duration _updateDelay = Duration(milliseconds: 1200);
 
@@ -34,8 +36,8 @@ class HolidayRecalculationService {
       _pendingUpdate!.cancel();
       _pendingUpdate = null;
       await recalculateAllWeeks();
-    } else {
-      await _queue;
+    } else if (_running != null) {
+      await (_followUp?.future ?? _running!);
     }
   }
 
@@ -47,13 +49,25 @@ class HolidayRecalculationService {
   /// - Unused holiday carries over into the new year; the yearly counters
   ///   restart at 0.
   /// - Custom overrides entered in an employee's profile are kept.
-  /// - Only rosters whose totals change are saved; they're re-read just
-  ///   before saving and only the starting totals are written, so shifts
-  ///   edited meanwhile aren't lost.
+  /// - Only the holiday totals of rosters that change are written; shifts and
+  ///   other details are never touched, so edits saved meanwhile are kept.
+  /// - If any week can't be read, nothing is written.
   static Future<Map<String, dynamic>> recalculateAllWeeks() {
-    final run = _queue.then((_) => _recalculateNow());
-    _queue = run.catchError((Object _) => <String, dynamic>{});
-    return run;
+    if (_running == null) return _startPass();
+    // A pass is running: make sure exactly one more runs after it.
+    _followUp ??= Completer<Map<String, dynamic>>();
+    return _followUp!.future;
+  }
+
+  static Future<Map<String, dynamic>> _startPass() {
+    final pass = _recalculateNow().whenComplete(() {
+      _running = null;
+      final next = _followUp;
+      _followUp = null;
+      if (next != null) next.complete(_startPass());
+    });
+    _running = pass;
+    return pass;
   }
 
   static Future<Map<String, dynamic>> _recalculateNow() async {
@@ -85,7 +99,8 @@ class HolidayRecalculationService {
         };
       }
 
-      // Load every week (in parallel), work out its Monday, sort by date.
+      // Load every week (in parallel; a failed read stops the whole pass
+      // before anything is written), work out its Monday, sort by date.
       final now = DateTime.now();
       final loadedList = await Future.wait(weekRosters.map(RosterStorage.loadRosterForRewrite));
       final loaded = <String, List<Employee>>{};
@@ -118,16 +133,15 @@ class HolidayRecalculationService {
         final employees = loaded[rosterName]!;
         if (employees.isEmpty) continue;
 
-        final starts = <String, HolidayStart>{};
-        final cleaned = <String>{};
-        bool needsSave = false;
+        final changed = <Employee>[];
+        final overridesCleared = <String>{};
 
         for (final employee in employees) {
           final key = Employee.canonicalStaffKey(employee.name);
           bool rowChanged = false;
 
           if (runLegacyCleanup && HolidayLedger.clearLegacyAutomaticValues(employee)) {
-            cleaned.add(key);
+            overridesCleared.add(employee.name);
             rowChanged = true;
           }
 
@@ -137,35 +151,18 @@ class HolidayRecalculationService {
               : HolidayLedger.startOfNextWeek(previous, monday,
                   previousMonday: lastMonday[key]);
           if (HolidayLedger.applyStart(employee, start)) rowChanged = true;
-          starts[key] = start;
 
           if (rowChanged) {
             employeesUpdated++;
-            needsSave = true;
+            changed.add(employee);
           }
           lastRow[key] = employee;
           lastMonday[key] = monday;
         }
 
-        if (needsSave) {
-          // Write only the starting totals onto a fresh copy of the roster.
-          final fresh = await RosterStorage.loadRosterForRewrite(rosterName);
-          if (fresh.isEmpty) {
-            // Couldn't read it now: never save an empty roster over it.
-            print('  ⚠️ $rosterName could not be re-read; left unchanged');
-            weeksProcessed++;
-            continue;
-          }
-          for (final employee in fresh) {
-            final key = Employee.canonicalStaffKey(employee.name);
-            final start = starts[key];
-            if (start == null) continue; // added since we loaded; next run handles it
-            if (cleaned.contains(key)) HolidayLedger.clearLegacyAutomaticValues(employee);
-            HolidayLedger.applyStart(employee, start);
-            // Carry forward from the fresh row (it includes any edits since).
-            lastRow[key] = employee;
-          }
-          await RosterStorage.saveRoster(rosterName, fresh, updateFollowingWeeks: false);
+        if (changed.isNotEmpty) {
+          await RosterStorage.saveHolidayTotals(rosterName, changed,
+              overridesCleared: overridesCleared);
           weeksSaved++;
           print('  ✅ $rosterName updated');
         }
