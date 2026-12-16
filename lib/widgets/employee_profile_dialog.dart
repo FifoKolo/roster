@@ -1510,6 +1510,8 @@ class _EmployeeProfileDialogState extends State<EmployeeProfileDialog> {
         _buildInfoRow('Base Earnings', '€${_weeklyEarnings!['baseEarnings']!.toStringAsFixed(2)}'),
         if (_weeklyEarnings!['paidBreakTime']! > 0)
           _buildInfoRow('Paid Break Time', '€${_weeklyEarnings!['paidBreakTime']!.toStringAsFixed(2)}'),
+        if ((_weeklyEarnings!['holidayPay'] ?? 0) > 0)
+          _buildInfoRow('Holiday Pay', '€${_weeklyEarnings!['holidayPay']!.toStringAsFixed(2)}'),
         if (_weeklyEarnings!['sundayBonus']! > 0)
           _buildInfoRow('Sunday Bonus', '€${_weeklyEarnings!['sundayBonus']!.toStringAsFixed(2)}'),
         if (_weeklyEarnings!['bankHolidayBonus']! > 0)

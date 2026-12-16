@@ -16,10 +16,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:roster/models/employee_model.dart';
+import 'package:roster/models/salary_model.dart';
 import 'package:roster/services/holiday_ledger.dart';
 import 'package:roster/services/holiday_recalculation_service.dart';
 import 'package:roster/services/irish_bank_holidays.dart';
 import 'package:roster/services/roster_storage.dart';
+import 'package:roster/services/salary_service.dart';
 import 'package:roster/utils/iso_week.dart';
 
 const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
@@ -284,6 +286,60 @@ void main() {
       await RosterStorage.saveRoster(const IsoWeek(2026, 30).rosterName, [w30]);
       await _recalculate();
       expect((await _load(const IsoWeek(2026, 30))).customAccumulatedHours, isNotNull);
+    });
+  });
+
+  group('A holiday day adds no hours', () {
+    test('4 days worked + 1 holiday day: hours this year only count the 4 days', () {
+      final w = const IsoWeek(2026, 40);
+      final e = _ana(w)..shifts['Fri'] = Shift(isHoliday: true);
+      _expectClose(e.totalPaidHours, 26, '4 x 6.5 paid hours');
+      _expectClose(e.accumulatedHoursToDate, 26, 'holiday day adds 0 hours (not 8)');
+      _expectClose(e.holidayHoursEarnedThisWeek, 2.08, '8% of 26');
+      _expectClose(e.remainingAccumulatedHolidayHours, 2.08 - 8, 'the 8 hours are taken off');
+    });
+  });
+
+  group('Pay', () {
+    Map<String, DateTime> datesOf(IsoWeek w) => {
+          for (var i = 0; i < 7; i++)
+            ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][i]:
+                DateTime(w.monday.year, w.monday.month, w.monday.day + i),
+        };
+
+    Future<void> profile() => SalaryService.saveSalaryProfile(SalaryProfile(
+          employeeId: 'Ana',
+          baseSalaryPerHour: 13,
+          sundayBonusPercentage: 25,
+          christmasBonusPercentage: 100,
+        ));
+
+    test('Sunday worked: Sunday bonus on the shift', () async {
+      await profile();
+      const w = IsoWeek(2026, 10);
+      final e = Employee(name: 'Ana', shifts: {'Sun': _shift(10, 0, 17, 0)});
+      final pay = await SalaryService.calculateEarningsFromEmployee(e, datesOf(w));
+      _expectClose(pay['sundayBonus']!, 22.75, '25% of 7 hours at 13');
+      _expectClose(pay['holidayPay']!, 0, 'no holiday');
+    });
+
+    test('Sunday as a holiday day: holiday pay, no Sunday bonus', () async {
+      await profile();
+      const w = IsoWeek(2026, 10);
+      final e = Employee(name: 'Ana', shifts: {'Sun': Shift(isHoliday: true)});
+      final pay = await SalaryService.calculateEarningsFromEmployee(e, datesOf(w));
+      _expectClose(pay['sundayBonus']!, 0, 'no bonus for a day off');
+      _expectClose(pay['holidayPay']!, 104, '8 hours at 13');
+      _expectClose(pay['totalEarnings']!, 104, 'paid for the holiday');
+    });
+
+    test('Christmas Day as a holiday day: no Christmas bonus', () async {
+      await profile();
+      const w = IsoWeek(2026, 52); // Fri 25 Dec 2026
+      final e = Employee(name: 'Ana', shifts: {'Fri': Shift(isHoliday: true)});
+      final pay = await SalaryService.calculateEarningsFromEmployee(e, datesOf(w));
+      _expectClose(pay['christmasBonus']!, 0, 'no bonus for a day off');
+      _expectClose(pay['holidayPay']!, 104, '8 hours at 13');
     });
   });
 
