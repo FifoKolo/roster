@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/employee_document.dart';
 import '../models/employee_model.dart';
 import '../utils/iso_week.dart';
+import 'holiday_recalculation_service.dart';
 import 'firestore_service.dart';
 
 /// Represents a roster that has been moved to trash
@@ -571,7 +572,8 @@ class RosterStorage {
         if (cloud.isNotEmpty) {
           cloud.sort((a, b) => a.sortIndex.compareTo(b.sortIndex));
           if (Employee.repairRosterRowOrder(cloud, rosterName: rosterName)) {
-            unawaited(saveRoster(rosterName, cloud));
+            // Row order only; holiday totals don't change.
+            unawaited(saveRoster(rosterName, cloud, updateFollowingWeeks: false));
           }
           return cloud;
         }
@@ -582,8 +584,113 @@ class RosterStorage {
     return _loadLocalRoster(rosterName);
   }
 
-  /// Save roster data (cloud or local)
-  static Future<void> saveRoster(String rosterName, List<Employee> employees) async {
+  /// Loads a roster for the holiday recalculation, which writes results
+  /// back. Signed in, only the account's copy is used, and a failed read
+  /// throws: it's never replaced by this device's backup copy (which may be
+  /// out of date) or mistaken for an empty roster.
+  static Future<List<Employee>> loadRosterForRewrite(String rosterName) async {
+    if (_useCloud && _uid != null) {
+      return _cloud.loadRosterStrict(rosterName);
+    }
+    return _loadLocalRoster(rosterName);
+  }
+
+  /// Writes only the holiday starting totals of [changed] employees (and
+  /// their profile overrides, for names in [overridesCleared]) into a roster.
+  /// Shifts and other details aren't touched, so edits saved meanwhile -
+  /// on this device or another - are kept.
+  ///
+  /// [expectedOwner] (a [dataOwnerKey] value) guards against writing one
+  /// account's totals into another's rosters after a sign-out or account
+  /// switch: if it no longer matches, this throws and writes nothing.
+  static Future<void> saveHolidayTotals(
+    String rosterName,
+    List<Employee> changed, {
+    Set<String> overridesCleared = const {},
+    String? expectedOwner,
+  }) async {
+    if (expectedOwner != null && expectedOwner != dataOwnerKey) {
+      throw StateError('Signed-in account changed; holiday update stopped');
+    }
+    if (changed.isEmpty) return;
+    Map<String, dynamic> fieldsOf(Employee e) => {
+          'accumulatedWorkedHours': e.accumulatedWorkedHours,
+          'accumulatedTotalHours': e.accumulatedTotalHours,
+          'accumulatedHolidayHours': e.accumulatedHolidayHours,
+          'accumulatedHolidayHoursUsed': e.accumulatedHolidayHoursUsed,
+          'accumulatedHolidayHoursEarned': e.accumulatedHolidayHoursEarned,
+          if (overridesCleared.contains(e.name)) ...{
+            'customAccumulatedHours': e.customAccumulatedHours,
+            'customHolidayHours': e.customHolidayHours,
+          },
+        };
+
+    if (_useCloud && _uid != null) {
+      await _cloud.updateEmployeeFields(
+        rosterName,
+        {for (final e in changed) e.name: fieldsOf(e)},
+      );
+      return;
+    }
+
+    // Signed out: merge into a fresh copy of the local roster.
+    final byName = {for (final e in changed) e.name: e};
+    final fresh = await _loadLocalRoster(rosterName);
+    if (fresh.isEmpty) return; // deleted meanwhile: don't bring it back
+    for (final f in fresh) {
+      final src = byName[f.name];
+      if (src == null) continue;
+      f.accumulatedWorkedHours = src.accumulatedWorkedHours;
+      f.accumulatedTotalHours = src.accumulatedTotalHours;
+      f.accumulatedHolidayHours = src.accumulatedHolidayHours;
+      f.accumulatedHolidayHoursUsed = src.accumulatedHolidayHoursUsed;
+      f.accumulatedHolidayHoursEarned = src.accumulatedHolidayHoursEarned;
+      if (overridesCleared.contains(f.name)) {
+        f.customAccumulatedHours = src.customAccumulatedHours;
+        f.customHolidayHours = src.customHolidayHours;
+      }
+    }
+    await saveRoster(rosterName, fresh, updateFollowingWeeks: false);
+  }
+
+  /// Saves a roster (cloud or local). Saving a week roster also brings the holiday totals of
+  /// the weeks after it up to date in the background, so e.g. leave booked in
+  /// Week 53 shows up in Week 1 straight away. The holiday recalculation
+  /// passes [updateFollowingWeeks] false for its own saves.
+  static Future<void> saveRoster(
+    String rosterName,
+    List<Employee> employees, {
+    bool updateFollowingWeeks = true,
+  }) async {
+    final save = _saveRosterNow(rosterName, employees,
+        updateFollowingWeeks: updateFollowingWeeks);
+    _savesInFlight.add(save);
+    try {
+      await save;
+    } finally {
+      _savesInFlight.remove(save);
+    }
+  }
+
+  static final Set<Future<void>> _savesInFlight = {};
+
+  /// Waits for roster saves that are still being written (some screens
+  /// don't wait for their saves), e.g. before opening another week.
+  static Future<void> waitForSaves() async {
+    while (_savesInFlight.isNotEmpty) {
+      try {
+        await Future.wait(_savesInFlight.toList());
+      } catch (_) {
+        // A failed save is reported where it was started.
+      }
+    }
+  }
+
+  static Future<void> _saveRosterNow(
+    String rosterName,
+    List<Employee> employees, {
+    required bool updateFollowingWeeks,
+  }) async {
     print('🔍 saveRoster called for: $rosterName with ${employees.length} employees');
     for (final emp in employees) {
       print('  - Employee: ${emp.name} with ${emp.shifts.length} shifts');
@@ -635,6 +742,12 @@ class RosterStorage {
       print('✅ Stream updated successfully');
     } else {
       print('⚠️ No stream controller available for $rosterName');
+    }
+
+    // Saved: now bring the following weeks' holiday totals up to date.
+    if (updateFollowingWeeks &&
+        RegExp(r'^Week\s+\d+', caseSensitive: false).hasMatch(rosterName)) {
+      HolidayRecalculationService.scheduleUpdate();
     }
   }
 

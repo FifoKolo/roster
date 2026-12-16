@@ -8,6 +8,7 @@ import '../services/pdf_service.dart';
 import '../services/time_service.dart';
 import '../utils/iso_week.dart';
 import '../services/holiday_ledger.dart';
+import '../services/holiday_recalculation_service.dart';
 import '../services/orientation_service.dart';
 import '../utils/export_integration_helper.dart';
 import '../widgets/modern_roster_table.dart';
@@ -57,6 +58,9 @@ class _RosterPageState extends State<RosterPage> {
 
   Future<void> _loadRosterData() async {
     try {
+      // Finish bringing holiday totals up to date (e.g. after changes to the
+      // week before) so this week opens with the right numbers.
+      await HolidayRecalculationService.flushPendingUpdates();
       final loadedEmployees = await RosterStorage.loadRoster(widget.rosterName);
       
       // Fix incorrect dates for week-specific rosters

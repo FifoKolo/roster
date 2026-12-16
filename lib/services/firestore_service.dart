@@ -198,6 +198,47 @@ class FirestoreService {
     }
   }
   
+  /// Like [loadRoster], but a failed read (or an unreadable employee record)
+  /// throws instead of quietly returning fewer employees. Used by jobs that
+  /// write results back, so a failed read is never mistaken for "no staff".
+  Future<List<Employee>> loadRosterStrict(String rosterName) async {
+    if (!isConfigured) throw StateError('User not configured');
+    final snapshot = await _db
+        .collection('users')
+        .doc(_userId)
+        .collection('rosters')
+        .doc(rosterName)
+        .collection('employees')
+        .get();
+    final employees = snapshot.docs.map((doc) => Employee.fromJson(doc.data())).toList();
+    employees.sort((a, b) => a.sortIndex.compareTo(b.sortIndex));
+    return employees;
+  }
+
+  /// Updates only the given fields of existing employee records (keyed by
+  /// employee name, as [saveRoster] stores them). Shifts and every other
+  /// field are left exactly as they are, so edits saved meanwhile from
+  /// another device aren't overwritten.
+  Future<void> updateEmployeeFields(
+    String rosterName,
+    Map<String, Map<String, dynamic>> fieldsByEmployeeName,
+  ) async {
+    if (!isConfigured) throw StateError('User not configured');
+    if (fieldsByEmployeeName.isEmpty) return;
+    final batch = _db.batch();
+    fieldsByEmployeeName.forEach((employeeName, fields) {
+      final ref = _db
+          .collection('users')
+          .doc(_userId)
+          .collection('rosters')
+          .doc(rosterName)
+          .collection('employees')
+          .doc(employeeName);
+      batch.update(ref, {...fields, 'updatedAt': FieldValue.serverTimestamp()});
+    });
+    await batch.commit();
+  }
+
   /// Stream of employees for a specific roster (real-time updates)
   Stream<List<Employee>> watchRoster(String rosterName) {
     if (!isConfigured) {

@@ -104,6 +104,7 @@ class SalaryService {
         'christmasBonus': 0.0,
         'irishBankHolidayEntitlement': 0.0,
         'paidBreakTime': 0.0,
+        'holidayPay': 0.0,
         'totalEarnings': 0.0,
       };
     }
@@ -169,6 +170,7 @@ class SalaryService {
     double bankHolidayBonus = 0.0;
     double christmasBonus = 0.0;
     double irishBankHolidayEntitlement = 0.0;
+    double holidayPay = 0.0;
 
     final days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     
@@ -194,16 +196,18 @@ class SalaryService {
       }
       
       if (shift == null) continue;
-      
-      // For bonuses, use the actual shift duration (or holiday hours if it's a holiday)
-      double shiftHours = 0.0;
+
+      // A holiday (annual leave) day is paid at the normal rate for the
+      // holiday hours (custom or default 8), and gets no Sunday, bank holiday
+      // or Christmas bonus - those are for days actually worked.
       if (shift.isHoliday) {
-        // Use the holiday hours deducted (custom or default 8 hours)
-        shiftHours = shift.customHolidayHours ?? 8.0;
-      } else {
-        shiftHours = shift.duration;
+        holidayPay += (shift.customHolidayHours ?? 8.0) * profile.baseSalaryPerHour;
+        continue;
       }
-      
+
+      // For bonuses, use the shift's full duration (breaks are paid in this
+      // pay model: see the paid break time above).
+      final shiftHours = shift.duration;
       if (shiftHours <= 0) continue;
       
       final shiftEarnings = shiftHours * profile.baseSalaryPerHour;
@@ -225,7 +229,12 @@ class SalaryService {
     }
 
     final paidBreakEarnings = totalPaidBreakHours * profile.baseSalaryPerHour;
-    final totalEarnings = baseEarnings + sundayBonus + bankHolidayBonus + christmasBonus + irishBankHolidayEntitlement;
+    final totalEarnings = baseEarnings +
+        sundayBonus +
+        bankHolidayBonus +
+        christmasBonus +
+        irishBankHolidayEntitlement +
+        holidayPay;
 
     return {
       'baseEarnings': baseEarnings - paidBreakEarnings, // Base without breaks for clarity
@@ -234,6 +243,7 @@ class SalaryService {
       'christmasBonus': christmasBonus,
       'irishBankHolidayEntitlement': irishBankHolidayEntitlement,
       'paidBreakTime': paidBreakEarnings,
+      'holidayPay': holidayPay,
       'totalEarnings': totalEarnings,
     };
   }
